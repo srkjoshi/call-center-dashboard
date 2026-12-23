@@ -23,6 +23,7 @@ import (
 	"callcenter/internal/live"
 	"callcenter/internal/obs"
 	"callcenter/internal/projection"
+	"callcenter/internal/store"
 	"callcenter/internal/store/postgres"
 	"callcenter/web"
 )
@@ -80,7 +81,11 @@ func run() int {
 	defer stopProj()
 	defer stopBg()
 
-	projector := projection.NewProjector(db, db, metrics, log)
+	hub := live.NewHub(live.StoreLoader(db.RunState, time.Now), hubCoalesce, metrics, log)
+	// This instance's hub is notified in-process, so the dashboard updates
+	// even if LISTEN never delivers (e.g. through a transaction pooler);
+	// NOTIFY still reaches other instances.
+	projector := projection.NewProjector(db, store.MultiNotifier(store.NotifierFunc(hub.NotifyCtx), db), metrics, log)
 	router := projection.NewRouter(cfg.Shards, shardBuffer, projector)
 	batcher := ingest.NewBatcher(db, ingest.BatcherOptions{
 		MaxBatch:  cfg.BatchMax,
@@ -88,7 +93,6 @@ func run() int {
 		QueueSize: cfg.QueueSize,
 	}, metrics, log, router.RouteAll)
 	sweeper := projection.NewSweeper(db, router, sweepEvery, sweepOlderThan, sweepLimit, log)
-	hub := live.NewHub(live.StoreLoader(db.RunState, time.Now), hubCoalesce, metrics, log)
 
 	var handlerOpts []ingest.Option
 	if strings.Contains(cfg.AuthMode, "token") {

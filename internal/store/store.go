@@ -44,8 +44,3 @@ type Store interface {
 	ListRuns(ctx context.Context, limit int) ([]domain.Run, error)
 	Ping(ctx context.Context) error
 }
-
-// Notifier announces that a run's projection changed.
-type Notifier interface {
-	Notify(ctx context.Context, runID string) error
-}

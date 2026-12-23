@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"callcenter/internal/obs"
+	"callcenter/internal/store"
 )
 
 // fakeLoader returns a snapshot whose Stats.TotalCalls is the current version
@@ -320,6 +321,23 @@ func TestHub_NotifyBeforeRun(t *testing.T) {
 		synctest.Wait()
 		if _, ok := recvNow(t, ch); !ok {
 			t.Fatal("notification queued before Run was not delivered")
+		}
+	})
+}
+
+func TestHub_NotifyCtxIsANotifier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHubHarness(t, 10*time.Millisecond)
+		h.run(t)
+		ch, cancel := h.hub.Subscribe("r")
+		defer cancel()
+		if err := store.NotifierFunc(h.hub.NotifyCtx).Notify(t.Context(), "r"); err != nil {
+			t.Fatalf("NotifyCtx = %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		if _, ok := recvNow(t, ch); !ok {
+			t.Fatal("NotifyCtx did not deliver a snapshot")
 		}
 	})
 }

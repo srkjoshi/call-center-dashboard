@@ -73,6 +73,13 @@ func (h *Hub) Notify(runID string) {
 	}
 }
 
+// NotifyCtx is Notify with the store.Notifier signature, so the projector can
+// notify this process's hub directly; it never fails.
+func (h *Hub) NotifyCtx(_ context.Context, runID string) error {
+	h.Notify(runID)
+	return nil
+}
+
 func (h *Hub) scheduleLocked(id string) {
 	switch {
 	case h.topics[id] == nil, h.pending[id]:
