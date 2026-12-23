@@ -6,6 +6,9 @@ services:
     name: callcenter
     runtime: docker
     plan: free
+    # Same region as the Neon database (AWS us-west-2): each projected event
+    # costs several database round trips.
+    region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /readyz
     envVars:
