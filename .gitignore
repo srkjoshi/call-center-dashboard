@@ -1,0 +1,6 @@
+.env
+cover.out
+.idea/
+.DS_Store
+.playwright-mcp/
+.superpowers/
