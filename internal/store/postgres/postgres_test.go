@@ -1,0 +1,357 @@
+//go:build integration
+
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"net/url"
+	"os"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"callcenter/internal/domain"
+	"callcenter/internal/event"
+	"callcenter/internal/store"
+	"callcenter/internal/store/storetest"
+)
+
+// adminURL is TEST_DATABASE_URL; tests use it only to create and drop their own databases.
+var adminURL string
+
+func TestMain(m *testing.M) {
+	adminURL = os.Getenv("TEST_DATABASE_URL")
+	if adminURL == "" {
+		fmt.Fprintln(os.Stderr, "TEST_DATABASE_URL is required for integration tests; run docker compose up -d --wait db")
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// freshURL creates an empty database, dropped at test end, and returns its URL.
+func freshURL(t *testing.T) string {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	name := fmt.Sprintf("t_%d", rand.Uint64())
+	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		conn, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close(ctx)
+		if _, err := conn.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	u, _ := url.Parse(adminURL) // ParseConfig accepted it above
+	u.Path = "/" + name
+	return u.String()
+}
+
+// fresh opens (and so migrates) a new database, closed at test end.
+func fresh(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(t.Context(), freshURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func mustDecode(t *testing.T, body string) event.Event {
+	t.Helper()
+	ev, err := event.Decode([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func TestPostgres_Contract(t *testing.T) {
+	storetest.RunContract(t, func(t *testing.T) store.Store { return fresh(t) })
+}
+
+func TestPostgres_ConcurrentDuplicateInsert(t *testing.T) {
+	db := fresh(t)
+	e1 := mustDecode(t, `{"event_id":"e1","run_id":"r1","type":"call.queued","occurred_at":"2025-06-01T10:00:00Z","call_id":"c1"}`)
+	var wg sync.WaitGroup
+	var news atomic.Int64
+	for range 20 {
+		wg.Go(func() {
+			inserted, err := db.InsertBatch(t.Context(), []event.Event{e1})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if inserted[0] {
+				news.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := news.Load(); n != 1 {
+		t.Fatalf("%d inserts reported new, want exactly 1", n)
+	}
+}
+
+func TestPostgres_ConcurrentProjectSameCall(t *testing.T) {
+	db := fresh(t)
+	base := time.Date(2025, 6, 1, 10, 0, 0, 0, time.UTC)
+	var evs []event.Event
+	for i := range 10 {
+		at := base.Add(time.Duration(i) * time.Second).Format(time.RFC3339)
+		var body string
+		switch i % 4 {
+		case 0:
+			body = fmt.Sprintf(`{"event_id":"e%d","run_id":"r1","type":"call.queued","occurred_at":%q,"call_id":"c1","data":{"from":"+1%d","queue":"q"}}`, i, at, i)
+		case 1:
+			body = fmt.Sprintf(`{"event_id":"e%d","run_id":"r1","type":"call.ringing","occurred_at":%q,"call_id":"c1","agent_id":"a%d"}`, i, at, i)
+		case 2:
+			body = fmt.Sprintf(`{"event_id":"e%d","run_id":"r1","type":"call.answered","occurred_at":%q,"call_id":"c1","agent_id":"a%d"}`, i, at, i)
+		default:
+			body = fmt.Sprintf(`{"event_id":"e%d","run_id":"r1","type":"call.ended","occurred_at":%q,"call_id":"c1","data":{"reason":"completed"}}`, i, at)
+		}
+		evs = append(evs, mustDecode(t, body))
+	}
+	if _, err := db.InsertBatch(t.Context(), evs); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for _, ev := range evs {
+		wg.Go(func() {
+			if err := db.Project(t.Context(), ev); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	got, err := db.RunState(t.Context(), "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sequential fold of the same events with the pure merges.
+	want := domain.RunState{Run: domain.Run{RunID: "r1"}, Calls: []domain.Call{{RunID: "r1", CallID: "c1"}}}
+	agents := map[string]*domain.Agent{}
+	for _, ev := range evs {
+		tch := domain.Touched{Run: &want.Run, Call: &want.Calls[0]}
+		if ev.AgentID != "" {
+			if agents[ev.AgentID] == nil {
+				agents[ev.AgentID] = &domain.Agent{RunID: "r1", AgentID: ev.AgentID}
+			}
+			tch.Agent = agents[ev.AgentID]
+		}
+		domain.Apply(&tch, ev)
+	}
+	for _, id := range slices.Sorted(maps.Keys(agents)) {
+		want.Agents = append(want.Agents, *agents[id])
+	}
+	// received_at comes from the database clock; compare everything else.
+	want.Run.LastReceivedAt = got.Run.LastReceivedAt
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("concurrent projection diverged:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// listen runs db.Listen in the background and returns the received run ids.
+func listen(t *testing.T, db *DB) (<-chan string, context.CancelFunc, <-chan error) {
+	ctx, cancel := context.WithCancel(t.Context())
+	got := make(chan string, 10)
+	done := make(chan error, 1)
+	go func() { done <- db.Listen(ctx, func(runID string) { got <- runID }) }()
+	t.Cleanup(cancel)
+	return got, cancel, done
+}
+
+// notifyUntil keeps notifying until a notification arrives (LISTEN may not be
+// registered yet) or 2 s pass.
+func notifyUntil(t *testing.T, db *DB, got <-chan string, runID string) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := db.Notify(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case r := <-got:
+			if r != runID {
+				t.Fatalf("got %q, want %q", r, runID)
+			}
+			return
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("no notification for %q within 2s", runID)
+		}
+	}
+}
+
+func TestPostgres_NotifyListen(t *testing.T) {
+	db := fresh(t)
+	got, cancel, done := listen(t, db)
+	notifyUntil(t, db, got, "run-42")
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("Listen returned %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Listen did not return after cancel")
+	}
+}
+
+func TestPostgres_ListenReconnects(t *testing.T) {
+	db := fresh(t)
+	got, _, _ := listen(t, db)
+	notifyUntil(t, db, got, "before")
+
+	// Kill the listening backend; Listen must reconnect after its 1 s backoff.
+	if _, err := db.pool.Exec(t.Context(),
+		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = 'LISTEN run_changed' AND pid <> pg_backend_pid()`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	for len(got) > 0 { // drop notifications from before the kill
+		<-got
+	}
+	notifyUntil(t, db, got, "after")
+}
+
+func TestPostgres_MigrateIdempotent(t *testing.T) {
+	db := fresh(t) // Open migrated once
+	if err := Migrate(t.Context(), db.pool); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.pool.QueryRow(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("schema_migrations has %d rows, want 1", n)
+	}
+}
+
+func TestPostgres_OpenErrors(t *testing.T) {
+	if _, err := Open(t.Context(), "not a url ://"); err == nil {
+		t.Error("bad URL: want error")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := Open(ctx, "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1"); err == nil {
+		t.Error("unreachable server: want error")
+	}
+}
+
+func TestPostgres_ClosedPoolErrors(t *testing.T) {
+	db := fresh(t)
+	db.Close()
+	ctx := t.Context()
+	ev := mustDecode(t, `{"event_id":"e1","run_id":"r1","type":"call.queued","occurred_at":"2025-06-01T10:00:00Z","call_id":"c1"}`)
+	_, insErr := db.InsertBatch(ctx, []event.Event{ev})
+	_, markErr := db.MarkAttemptFailed(ctx, "e1")
+	_, unpErr := db.Unprocessed(ctx, 0, 10)
+	_, stErr := db.RunState(ctx, "r1")
+	_, lsErr := db.ListRuns(ctx, 10)
+	for name, err := range map[string]error{
+		"InsertBatch": insErr, "Project": db.Project(ctx, ev), "MarkAttemptFailed": markErr,
+		"Unprocessed": unpErr, "RunState": stErr, "ListRuns": lsErr, "Ping": db.Ping(ctx),
+		"Notify": db.Notify(ctx, "r1"), "Migrate": Migrate(ctx, db.pool),
+	} {
+		if err == nil {
+			t.Errorf("%s on a closed pool: want error", name)
+		}
+	}
+
+	lctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if err := db.Listen(lctx, func(string) {}); err != context.DeadlineExceeded {
+		t.Errorf("Listen on a closed pool returned %v, want DeadlineExceeded", err)
+	}
+}
+
+func TestPostgres_ProjectFailsMidTransaction(t *testing.T) {
+	db := fresh(t)
+	if _, err := db.pool.Exec(t.Context(), "DROP TABLE agents"); err != nil {
+		t.Fatal(err)
+	}
+	ev := mustDecode(t, `{"event_id":"e1","run_id":"r1","type":"agent.status_changed","occurred_at":"2025-06-01T10:00:00Z","agent_id":"a1","data":{"status":"available"}}`)
+	if _, err := db.InsertBatch(t.Context(), []event.Event{ev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Project(t.Context(), ev); err == nil {
+		t.Fatal("Project with a missing table: want error")
+	}
+	// The failed transaction rolled back: no run row, event still unprocessed.
+	runs, err := db.ListRuns(t.Context(), 10)
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("runs after rollback: %v, %v", runs, err)
+	}
+	evs, err := db.Unprocessed(t.Context(), 0, 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("unprocessed after rollback: %v, %v", evs, err)
+	}
+}
+
+func TestPostgres_SubMicrosecondTimesAreIdempotent(t *testing.T) {
+	db := fresh(t)
+	ev := mustDecode(t, `{"event_id":"e1","run_id":"r1","type":"call.queued","occurred_at":"2025-06-01T10:00:00.0000009Z","call_id":"c1","data":{"from":"+1"}}`)
+	if _, err := db.InsertBatch(t.Context(), []event.Event{ev}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.Project(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := db.RunState(t.Context(), "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2025, 6, 1, 10, 0, 0, 0, time.UTC); !st.Calls[0].QueuedAt.Equal(want) {
+		t.Fatalf("queued_at %v, want %v (truncated to µs)", st.Calls[0].QueuedAt, want)
+	}
+}
+
+func TestPostgres_MigrateFailureRollsBack(t *testing.T) {
+	db := fresh(t)
+	// Forget that 001 ran: re-applying it fails on the existing tables.
+	if _, err := db.pool.Exec(t.Context(), "DELETE FROM schema_migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db.pool); err == nil {
+		t.Fatal("re-applying 001: want error")
+	}
+	var n int
+	if err := db.pool.QueryRow(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("failed migration was recorded (%d rows)", n)
+	}
+}
