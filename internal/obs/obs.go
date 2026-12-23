@@ -16,19 +16,18 @@ func NewLogger(w io.Writer, level slog.Level) *slog.Logger {
 
 // Metrics holds every Prometheus collector the service records into.
 type Metrics struct {
-	Reg                *prometheus.Registry
-	WebhookRequests    *prometheus.CounterVec // labels: status, type
-	AckLatency         prometheus.Histogram
-	BatchSize          prometheus.Histogram
-	BatchCommit        prometheus.Histogram
-	QueueDepth         prometheus.Gauge
-	ProjectionLag      prometheus.Histogram
-	ProjectorErrors    prometheus.Counter
-	EventsFailed       prometheus.Counter
-	SSEClients         prometheus.Gauge
-	DuplicateConflicts prometheus.Counter
-	HTTPDuration       *prometheus.HistogramVec // labels: route, status
-	Panics             prometheus.Counter
+	Reg             *prometheus.Registry
+	WebhookRequests *prometheus.CounterVec // labels: status, type
+	AckLatency      prometheus.Histogram
+	BatchSize       prometheus.Histogram
+	BatchCommit     prometheus.Histogram
+	QueueDepth      prometheus.Gauge
+	ProjectionLag   prometheus.Histogram
+	ProjectorErrors prometheus.Counter
+	EventsFailed    prometheus.Counter
+	SSEClients      prometheus.Gauge
+	HTTPDuration    *prometheus.HistogramVec // labels: route, status
+	Panics          prometheus.Counter
 }
 
 // NewMetrics creates all collectors and registers them, plus the Go and
@@ -67,9 +66,6 @@ func NewMetrics() *Metrics {
 		SSEClients: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "sse_clients", Help: "Connected SSE clients.",
 		}),
-		DuplicateConflicts: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "webhook_duplicate_conflicts_total", Help: "Duplicate event IDs whose payload differed.",
-		}),
 		HTTPDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "http_request_duration_seconds", Help: "HTTP request duration by route pattern and status.",
 			Buckets: prometheus.DefBuckets,
@@ -83,7 +79,7 @@ func NewMetrics() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.WebhookRequests, m.AckLatency, m.BatchSize, m.BatchCommit, m.QueueDepth,
 		m.ProjectionLag, m.ProjectorErrors, m.EventsFailed, m.SSEClients,
-		m.DuplicateConflicts, m.HTTPDuration, m.Panics,
+		m.HTTPDuration, m.Panics,
 	)
 	return m
 }

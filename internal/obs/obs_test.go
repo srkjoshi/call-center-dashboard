@@ -36,7 +36,6 @@ func TestNewMetricsRegistersAll(t *testing.T) {
 	m.ProjectorErrors.Inc()
 	m.EventsFailed.Inc()
 	m.SSEClients.Inc()
-	m.DuplicateConflicts.Inc()
 	m.HTTPDuration.WithLabelValues("GET /x", "200").Observe(0.001)
 	m.Panics.Inc()
 
@@ -52,11 +51,15 @@ func TestNewMetricsRegistersAll(t *testing.T) {
 		"webhook_requests_total", "webhook_ack_latency_seconds", "ingest_batch_size",
 		"ingest_batch_commit_seconds", "ingest_queue_depth", "projection_lag_seconds",
 		"projector_errors_total", "events_failed_total", "sse_clients",
-		"webhook_duplicate_conflicts_total", "http_request_duration_seconds",
+		"http_request_duration_seconds",
 		"http_panics_total", "go_goroutines",
 	} {
 		if !got[name] {
 			t.Errorf("metric %q not gathered", name)
 		}
+	}
+	// Nothing detects payload conflicts on duplicates, so no counter claims to.
+	if got["webhook_duplicate_conflicts_total"] {
+		t.Error("webhook_duplicate_conflicts_total is registered but nothing increments it")
 	}
 }

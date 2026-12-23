@@ -138,7 +138,7 @@ All JSON. Errors use one shape:
 
 The 401 body never says *which* check failed (signature vs token), but the server log does.
 
-A duplicate `event_id` with a **different** payload is still a 200 duplicate (first write wins). We log a warning and increment `webhook_duplicate_conflicts_total`, because it signals a vendor bug or a replay attack.
+A duplicate `event_id` with a **different** payload is still a 200 duplicate (first write wins). It is not detected (no payload comparison); a conflicting payload would signal a vendor bug or a replay attack.
 
 ## 6. Security
 
@@ -242,7 +242,7 @@ Consistency: stats read the projection, and the simulator waits 1.5 s, so projec
 ## 10. Observability
 
 - **Logs**: `slog` JSON to stdout with `request_id`, `run_id`, `event_id`, `type`, `status`, `latency_ms`. Auth failures are logged at warn with the remote IP and no secret material.
-- **Metrics** (`/metrics`, Prometheus): `webhook_requests_total{status,type}`, `webhook_ack_latency_seconds` (histogram), `batch_size`, `batch_commit_seconds`, `ingest_queue_depth`, `projection_lag_seconds`, `projector_errors_total`, `events_failed_total`, `sse_clients`, `webhook_duplicate_conflicts_total`.
+- **Metrics** (`/metrics`, Prometheus): `webhook_requests_total{status,type}`, `webhook_ack_latency_seconds` (histogram), `batch_size`, `batch_commit_seconds`, `ingest_queue_depth`, `projection_lag_seconds`, `projector_errors_total`, `events_failed_total`, `sse_clients`.
 - **Health**: `/healthz` (process alive), `/readyz` (database ping + migrations applied).
 - Error tracking (Sentry) is cut. A panic is logged with its stack trace and counted.
 
