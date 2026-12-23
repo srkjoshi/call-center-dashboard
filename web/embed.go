@@ -5,5 +5,5 @@ import "embed"
 
 // FS is the dashboard: index.html and its assets at the root.
 //
-//go:embed index.html
+//go:embed index.html app.js app.css
 var FS embed.FS

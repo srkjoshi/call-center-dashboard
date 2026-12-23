@@ -3,10 +3,70 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Call center dashboard</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'">
+<title>Call center · Live</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
-<h1>Dashboard coming soon</h1>
-<p>Meanwhile, the runs seen so far are at <a href="/api/runs">/api/runs</a>.</p>
+<header class="top">
+  <h1>Call center <span class="muted">live</span></h1>
+  <label class="run-picker">
+    <span class="label">Run</span>
+    <select id="run" aria-label="Run"></select>
+  </label>
+  <span id="badge" class="badge badge-wait" role="status" aria-live="polite">Connecting…</span>
+</header>
+
+<main>
+  <p id="sla" class="sla" role="alert" hidden></p>
+  <p id="empty-runs" class="empty-runs" hidden>No runs yet — start the simulator.</p>
+
+  <section class="kpis" aria-label="Run statistics">
+    <div class="kpi"><span class="label">Total calls</span><span class="value" id="k-total">–</span></div>
+    <div class="kpi"><span class="label">Waiting</span><span class="value" id="k-waiting">–</span></div>
+    <div class="kpi"><span class="label">In progress</span><span class="value" id="k-in-progress">–</span></div>
+    <div class="kpi"><span class="label">Answered</span><span class="value" id="k-answered">–</span></div>
+    <div class="kpi"><span class="label">Abandoned</span><span class="value" id="k-abandoned">–</span></div>
+    <div class="kpi"><span class="label">Avg wait</span><span class="value" id="k-avg-wait">–</span></div>
+    <div class="kpi" id="kpi-sla"><span class="label">SLA ≤ 20 s</span><span class="value" id="k-sla">–</span></div>
+  </section>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card">
+        <h2>Waiting <span class="count" id="c-waiting"></span></h2>
+        <table>
+          <thead><tr><th>Caller</th><th>Call</th><th class="num">Wait</th></tr></thead>
+          <tbody id="t-waiting"></tbody>
+        </table>
+      </section>
+      <section class="card">
+        <h2>In progress <span class="count" id="c-in-progress"></span></h2>
+        <table>
+          <thead><tr><th>Caller</th><th>Agent</th><th class="num">Waited</th><th class="num">Talk</th></tr></thead>
+          <tbody id="t-in-progress"></tbody>
+        </table>
+      </section>
+    </div>
+    <div class="col">
+      <section class="card">
+        <h2>Agents <span class="agent-counts" id="agent-counts"></span></h2>
+        <table>
+          <thead><tr><th>Agent</th><th>Status</th></tr></thead>
+          <tbody id="t-agents"></tbody>
+        </table>
+      </section>
+      <section class="card">
+        <h2>Recent calls <span class="count">last 20</span></h2>
+        <table>
+          <thead><tr><th>Caller</th><th>Outcome</th><th>Agent</th><th class="num">Wait</th></tr></thead>
+          <tbody id="t-recent"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+</main>
 </body>
 </html>
