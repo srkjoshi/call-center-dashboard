@@ -127,6 +127,9 @@ func TestRouter_FullShardDrops(t *testing.T) {
 		if r.Route(ev("r", 2)) {
 			t.Fatal("Route on a full shard returned true")
 		}
+		if n := r.Inflight(); n != 2 {
+			t.Fatalf("Inflight = %d, want 2 (a dropped event is not tracked)", n)
+		}
 		close(rec.gate)
 		synctest.Wait()
 		cancel()
@@ -158,7 +161,55 @@ func TestRouter_DrainsOnShutdown(t *testing.T) {
 				t.Fatalf("drained event %s got a cancelled context: %v", c.ev.EventID, c.ctxErr)
 			}
 		}
+		if n := r.Inflight(); n != 0 {
+			t.Fatalf("Inflight after drain = %d, want 0", n)
+		}
 		// Routing after Run returned must not panic.
 		r.Route(ev("a", 99))
+	})
+}
+
+func TestRouter_DeduplicatesQueuedEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{gate: make(chan struct{})}
+		r := NewRouter(1, 10, rec)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { r.Run(ctx); close(done) }()
+
+		a, b := ev("r", 0), ev("r", 1)
+		if !r.Route(a) {
+			t.Fatal("Route(a) dropped")
+		}
+		synctest.Wait() // a is blocked in Process
+		if !r.Route(b) {
+			t.Fatal("Route(b) dropped")
+		}
+		// a is being processed and b is buffered: both are on their way.
+		if !r.Route(a) || !r.Route(b) {
+			t.Fatal("re-routing a tracked event returned false")
+		}
+		if n := r.Inflight(); n != 2 {
+			t.Fatalf("Inflight = %d, want 2", n)
+		}
+		close(rec.gate)
+		synctest.Wait()
+		if n := len(rec.snapshot()); n != 2 {
+			t.Fatalf("processed %d, want 2 (each event once)", n)
+		}
+		if n := r.Inflight(); n != 0 {
+			t.Fatalf("Inflight after processing = %d, want 0", n)
+		}
+
+		// After completion the event may be delivered again.
+		if !r.Route(a) {
+			t.Fatal("re-delivery after completion dropped")
+		}
+		synctest.Wait()
+		cancel()
+		<-done
+		if n := len(rec.snapshot()); n != 3 {
+			t.Fatalf("processed %d, want 3 after re-delivery", n)
+		}
 	})
 }

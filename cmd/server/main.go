@@ -33,7 +33,7 @@ const (
 	sweepLimit      = 500
 	shardBuffer     = 1024
 	hubCoalesce     = 200 * time.Millisecond
-	openTimeout     = 30 * time.Second
+	connectTimeout  = 60 * time.Second // a cold (e.g. Neon free tier) database can take a while to wake
 	shutdownTimeout = 10 * time.Second
 	drainTimeout    = 10 * time.Second
 )
@@ -62,9 +62,8 @@ func run() int {
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	openCtx, cancelOpen := context.WithTimeout(sigCtx, openTimeout)
-	db, err := postgres.Open(openCtx, cfg.DatabaseURL, postgres.WithLogger(log))
-	cancelOpen()
+	db, err := postgres.Open(sigCtx, cfg.DatabaseURL, postgres.WithLogger(log),
+		postgres.WithConnectTimeout(connectTimeout))
 	if err != nil {
 		log.Error("database unavailable", "err", err)
 		return 1

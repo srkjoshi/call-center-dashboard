@@ -291,14 +291,86 @@ func TestPostgres_MigrateIdempotent(t *testing.T) {
 	}
 }
 
-func TestPostgres_OpenErrors(t *testing.T) {
-	if _, err := Open(t.Context(), "not a url ://"); err == nil {
-		t.Error("bad URL: want error")
+// connectLogs decodes the "db connect retry" records in logs.
+func connectLogs(t *testing.T, logs string) []map[string]any {
+	t.Helper()
+	var recs []map[string]any
+	for line := range strings.Lines(logs) {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log %q: %v", line, err)
+		}
+		if rec["msg"] == "db connect retry" {
+			recs = append(recs, rec)
+		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	return recs
+}
+
+func TestPostgres_OpenBadURLFailsImmediately(t *testing.T) {
+	logs := &syncBuffer{}
+	start := time.Now()
+	_, err := Open(t.Context(), "not a url ://", WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	if err == nil {
+		t.Fatal("bad URL: want error")
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("bad URL took %v; want no retry", d)
+	}
+	if logs.String() != "" {
+		t.Fatalf("bad URL logged retries: %s", logs)
+	}
+}
+
+func TestPostgres_OpenRetriesUntilConnectTimeout(t *testing.T) {
+	const password = "s3cret-pw"
+	logs := &syncBuffer{}
+	start := time.Now()
+	_, err := Open(t.Context(), "postgres://u:"+password+"@127.0.0.1:1/db?sslmode=disable&connect_timeout=1",
+		WithLogger(slog.New(slog.NewJSONHandler(logs, nil))), WithConnectTimeout(time.Second))
+	d := time.Since(start)
+	if err == nil {
+		t.Fatal("unreachable server: want error")
+	}
+	if d < 900*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("gave up after %v, want about 1s", d)
+	}
+	recs := connectLogs(t, logs.String())
+	// Attempts at 0, 250 ms and 750 ms (backoff 250, 500, ...) fit in 1 s.
+	if len(recs) < 2 {
+		t.Fatalf("logged %d retries, want >= 2: %s", len(recs), logs)
+	}
+	for i, rec := range recs {
+		if rec["level"] != "WARN" || rec["attempt"] != float64(i+1) || rec["err"] == "" {
+			t.Fatalf("retry log %d = %v, want WARN with attempt %d and err", i, rec, i+1)
+		}
+	}
+	if strings.Contains(logs.String(), password) || strings.Contains(err.Error(), password) {
+		t.Fatalf("password leaked: err=%v logs=%s", err, logs)
+	}
+}
+
+func TestPostgres_OpenStopsWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
+	start := time.Now()
 	if _, err := Open(ctx, "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1"); err == nil {
-		t.Error("unreachable server: want error")
+		t.Fatal("unreachable server: want error")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Open ignored its context for %v", d)
+	}
+}
+
+func TestPostgres_OpenSucceedsFirstTry(t *testing.T) {
+	logs := &syncBuffer{}
+	db, err := Open(t.Context(), freshURL(t), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if logs.String() != "" {
+		t.Fatalf("first-try connect logged: %s", logs)
 	}
 }
 

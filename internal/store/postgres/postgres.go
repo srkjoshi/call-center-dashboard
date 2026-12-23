@@ -27,7 +27,17 @@ var (
 type DB struct {
 	pool *pgxpool.Pool
 	log  *slog.Logger
+
+	connectTimeout time.Duration // Open's total retry budget
 }
+
+// Open's retry schedule: the first wait, doubled after each failed attempt
+// up to the cap, within a total budget (WithConnectTimeout).
+const (
+	connectBackoff        = 250 * time.Millisecond
+	connectBackoffMax     = 5 * time.Second
+	defaultConnectTimeout = 60 * time.Second
+)
 
 // Option configures Open.
 type Option func(*DB)
@@ -36,21 +46,48 @@ type Option func(*DB)
 // nothing is logged.
 func WithLogger(l *slog.Logger) Option { return func(db *DB) { db.log = l } }
 
-// Open connects to url and applies migrations.
+// WithConnectTimeout sets how long Open keeps retrying an unreachable or
+// failing database in total; the default is 60 s.
+func WithConnectTimeout(d time.Duration) Option { return func(db *DB) { db.connectTimeout = d } }
+
+// Open connects to url and applies migrations. A database that is down or
+// still waking up is retried with exponential backoff (250 ms doubling to
+// 5 s, each failure logged at WARN) until the connect timeout or ctx ends;
+// an invalid url fails at once.
 func Open(ctx context.Context, url string, opts ...Option) (*DB, error) {
+	db := &DB{log: slog.New(slog.DiscardHandler), connectTimeout: defaultConnectTimeout}
+	for _, opt := range opts {
+		opt(db)
+	}
+	// Creating the pool only parses and validates the config; it dials lazily.
 	pool, err := newPool(ctx, url)
 	if err != nil {
 		return nil, err
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		pool.Close()
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, db.connectTimeout)
+	defer cancel()
+	wait := connectBackoff
+	for attempt := 1; ; attempt++ {
+		err := pool.Ping(ctx)
+		if err == nil {
+			err = Migrate(ctx, pool)
+		}
+		if err == nil {
+			db.pool = pool
+			return db, nil
+		}
+		// pgx errors name host, user and database but never the password.
+		db.log.Warn("db connect retry", "attempt", attempt, "err", err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			pool.Close()
+			return nil, err
+		case <-t.C:
+		}
+		wait = min(2*wait, connectBackoffMax)
 	}
-	db := &DB{pool: pool, log: slog.New(slog.DiscardHandler)}
-	for _, opt := range opts {
-		opt(db)
-	}
-	return db, nil
 }
 
 func newPool(ctx context.Context, url string) (*pgxpool.Pool, error) {
