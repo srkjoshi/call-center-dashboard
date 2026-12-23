@@ -271,7 +271,7 @@ Consistency: stats read the projection, and the simulator waits 1.5 s, so projec
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
 | `APP_ENV` | `development` | `development` / `production` |
-| `DATABASE_URL` | `postgres://app:app@localhost:5432/calls?sslmode=disable` | Postgres DSN |
+| `DATABASE_URL` | `postgres://app:app@localhost:55432/calls?sslmode=disable` | Postgres DSN |
 | `WEBHOOK_AUTH_MODE` | `hmac` | `hmac` / `token` / `hmac+token` / `none` (dev only) |
 | `WEBHOOK_SECRETS` | `change-me` | **The webhook HMAC secret(s)**, comma-separated |
 | `WEBHOOK_TOKENS` | | Bearer token(s) for `token` mode |
