@@ -161,13 +161,16 @@ func (db *DB) Project(ctx context.Context, ev event.Event) error {
 	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
 
 	s := &step{ctx: ctx, q: tx}
-	// Async commit for this transaction only (SET LOCAL ends with it; ingest's
-	// InsertBatch stays synchronous). Safe because the projection is derived
-	// from the durable event log: a crash that loses this commit also loses
-	// the event's processed_at, so the sweeper re-projects it.
-	s.exec(`SET LOCAL synchronous_commit = off`)
+	// Async commit for this transaction only (set_config's is_local ends it
+	// with the transaction; ingest's InsertBatch stays synchronous), folded
+	// into the first statement to save a round trip. Safe because the
+	// projection is derived from the durable event log: a crash that loses
+	// this commit also loses the event's processed_at, so the sweeper
+	// re-projects it.
 	ev.OccurredAt = ev.OccurredAt.Truncate(time.Microsecond)
-	s.row(`SELECT coalesce((SELECT received_at FROM events WHERE event_id = $1), now())`, []any{ev.EventID}, &ev.ReceivedAt)
+	var asyncCommit string
+	s.row(`SELECT set_config('synchronous_commit', 'off', true),
+		coalesce((SELECT received_at FROM events WHERE event_id = $1), now())`, []any{ev.EventID}, &asyncCommit, &ev.ReceivedAt)
 
 	var rr runRow
 	s.exec(`INSERT INTO runs (run_id) VALUES ($1) ON CONFLICT DO NOTHING`, ev.RunID)

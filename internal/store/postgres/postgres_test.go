@@ -521,7 +521,7 @@ func TestPostgres_ProjectCommitsAsync(t *testing.T) {
 		t.Fatalf("synchronous_commit seen %v, want %v (ingest sync, projection async)", got, want)
 	}
 
-	// SET LOCAL ends with the transaction: every pooled connection is back on.
+	// set_config(..., is_local) ends with the transaction: every pooled connection is back on.
 	var conns []*pgxpool.Conn
 	defer func() {
 		for _, c := range conns {
