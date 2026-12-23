@@ -317,3 +317,28 @@ func TestSSE_MissingRunID(t *testing.T) {
 	h.handler.ServeHTTP(rec, streamReq(t.Context(), ""))
 	assertError(t, rec, http.StatusBadRequest, `{"error":{"code":"missing_field","message":"run_id is required","field":"run_id"}}`)
 }
+
+func TestSSE_ShutdownEndsStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHubHarness(t, 10*time.Millisecond)
+		h.run(t)
+		shutdown := make(chan struct{})
+		handler := NewSSEHandler(h.hub, h.load.load, time.Hour, slog.New(slog.NewJSONHandler(h.logs, nil)), WithShutdown(shutdown))
+		rec := newStreamRec()
+		returned := make(chan struct{})
+		// The request context is never cancelled: only shutdown can end the stream.
+		go func() { handler.ServeHTTP(rec, streamReq(t.Context(), "r")); close(returned) }()
+		synctest.Wait()
+		if fr := rec.frames(); len(fr) != 2 {
+			t.Fatalf("frames = %q, want retry then snapshot before shutdown", fr)
+		}
+
+		close(shutdown)
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("handler still streaming after shutdown")
+		}
+	})
+}

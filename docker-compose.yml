@@ -24,3 +24,5 @@ services:
     ports:
       - "8080:8080"
     restart: unless-stopped
+    # Covers the 10 s HTTP shutdown plus the 10 s worker drain before SIGKILL.
+    stop_grace_period: 25s

@@ -104,6 +104,9 @@ func run() int {
 	bgWG.Go(func() { hub.Run(bgCtx) })
 	bgWG.Go(func() { _ = db.Listen(bgCtx, hub.Notify) })
 
+	// Shutdown doesn't cancel active requests, so SSE streams are ended
+	// explicitly; webhook requests are left to finish their acks.
+	streamsDone := make(chan struct{})
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", strconv.Itoa(cfg.Port)),
 		Handler: api.NewRouter(api.Deps{
@@ -115,6 +118,7 @@ func run() int {
 			DashboardToken:    cfg.DashboardToken,
 			SLAAlertThreshold: cfg.SLAAlertThreshold,
 			Static:            web.FS,
+			StreamShutdown:    streamsDone,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -122,6 +126,8 @@ func run() int {
 		// No WriteTimeout: it would cut SSE streams.
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+
+	srv.RegisterOnShutdown(func() { close(streamsDone) })
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()

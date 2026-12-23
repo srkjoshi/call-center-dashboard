@@ -537,3 +537,30 @@ func TestDashboardGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestStream_EndsOnShutdown(t *testing.T) {
+	f := newFixture(memstore.New())
+	shutdown := make(chan struct{})
+	f.deps.StreamShutdown = shutdown
+	srv := httptest.NewServer(NewRouter(f.deps))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/runs/r1/stream", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() && !strings.HasPrefix(sc.Text(), "data: ") {
+	}
+
+	close(shutdown)
+	for sc.Scan() {
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("stream did not end cleanly on shutdown: %v", err)
+	}
+}

@@ -42,6 +42,8 @@ type Deps struct {
 	DashboardToken    string // empty: the dashboard is open
 	SLAAlertThreshold float64
 	Static            fs.FS
+	// StreamShutdown, once closed, ends every open SSE stream; nil never fires.
+	StreamShutdown <-chan struct{}
 }
 
 // NewRouter returns the service's HTTP handler. Unknown paths answer 404 and
@@ -60,7 +62,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.Handle("GET /api/runs", guard(http.HandlerFunc(a.runs)))
 	mux.Handle("GET /api/runs/{run_id}/snapshot", guard(a.snapshot(load)))
 	// Streams are long-lived, so they land in the +Inf http_request_duration_seconds bucket.
-	mux.Handle("GET /api/runs/{run_id}/stream", guard(live.NewSSEHandler(d.Hub, load, pingInterval, d.Log)))
+	mux.Handle("GET /api/runs/{run_id}/stream", guard(live.NewSSEHandler(d.Hub, load, pingInterval, d.Log, live.WithShutdown(d.StreamShutdown))))
 	mux.Handle("GET /api/config", guard(http.HandlerFunc(a.config)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeOK(w) })
 	mux.HandleFunc("GET /readyz", a.readyz)
