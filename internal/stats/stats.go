@@ -3,12 +3,15 @@ package stats
 
 import (
 	"math"
+	"time"
 
 	"callcenter/internal/domain"
 )
 
-// slaMillis is the SLA threshold: a wait of at most 20 s is within SLA.
-const slaMillis = 20000
+// slaWait is the SLA threshold: a wait of at most exactly 20 s is within
+// SLA. It is compared with the exact wait, so 20.0004 s is outside even
+// though it is 20000 whole milliseconds.
+const slaWait = 20 * time.Second
 
 // AgentCounts counts announced agents by current status.
 type AgentCounts struct {
@@ -51,7 +54,7 @@ func Compute(calls []domain.Call, agents []domain.Agent) Stats {
 		if w, ok := c.WaitMillis(); ok {
 			waitSum += w
 			timed++
-			if w <= slaMillis {
+			if c.AnsweredAt.Sub(*c.QueuedAt) <= slaWait {
 				withinSLA++
 			}
 		}

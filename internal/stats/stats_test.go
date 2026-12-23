@@ -35,6 +35,25 @@ func TestStats_SLABoundary(t *testing.T) {
 	}
 }
 
+func TestStats_SLABoundaryIsExact(t *testing.T) {
+	cases := []struct {
+		wait   time.Duration
+		within bool
+	}{
+		{20 * time.Second, true},
+		{20*time.Second + 400*time.Microsecond, false}, // 20000 whole ms, but past 20 s
+		{20*time.Second + time.Millisecond, false},
+		{20*time.Second - time.Millisecond, true},
+	}
+	for _, c := range cases {
+		answeredAt := t0.Add(c.wait)
+		got := Compute([]domain.Call{{QueuedAt: &t0, AnsweredAt: &answeredAt}}, nil)
+		if want := map[bool]float64{true: 100, false: 0}[c.within]; got.SLAPercent != want {
+			t.Errorf("wait %v: sla %v, want %v", c.wait, got.SLAPercent, want)
+		}
+	}
+}
+
 func TestStats_MissingQueued(t *testing.T) {
 	calls := []domain.Call{{AnsweredAt: ms(3000)}, answered(10000)}
 	got := Compute(calls, nil)
