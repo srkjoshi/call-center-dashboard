@@ -259,7 +259,7 @@ Consistency: stats read the projection, and the simulator waits 1.5 s, so projec
 
 - **TDD**: each behaviour starts as a failing test. Simulator check names map to named tests (`TestStats_SLABoundary`, `TestMerge_LateRingingAfterEnd`, …).
 - **Unit, 100% statement coverage** of every package except `cmd/server` (which stays a few lines of wiring). CI enforces it with `go test -coverprofile` plus a script that fails below 100%. Decided: `main` is excluded because covering it tests the wiring, not behaviour; the e2e test covers it.
-- Storage sits behind interfaces (`EventLog`, `ProjectionStore`, `Notifier`), so the handler, batcher, projector and hub are unit-tested against in-memory fakes. The Postgres adapter is tested with **integration tests** against a real Postgres (testcontainers-go, build tag `integration`). These count towards coverage in CI, where Docker is available.
+- Storage sits behind interfaces (`EventLog`, `ProjectionStore`, `Notifier`), so the handler, batcher, projector and hub are unit-tested against in-memory fakes. The Postgres adapter is tested with **integration tests** against a real Postgres started with `docker compose up -d --wait db` (via `TEST_DATABASE_URL`, build tag `integration`). These count towards coverage in CI, where Docker is available.
 - **Property tests**: random permutations and duplications of generated runs → identical stats (§7).
 - **Contract tests**: a table of status code × body for every row of the §5 response table.
 - **E2E in CI** (GitHub Actions): `docker compose up`, then `node simulator/sim.mjs --pack all` against several seeds. The job fails on any failing check.

@@ -6,7 +6,7 @@
 
 **Architecture:** The request path authenticates, validates and submits each event to a group-commit batcher, which does one `INSERT … ON CONFLICT DO NOTHING` per batch before the request is answered. Newly inserted events are routed by `hash(run_id)` to projector goroutines. Each projector applies pure, commutative merge functions inside a row-locked transaction and fires `NOTIFY`. A hub coalesces the notifications and pushes full snapshots to SSE clients. A sweeper re-queues anything left unprocessed.
 
-**Tech Stack:** Go 1.27, `net/http`, `log/slog`, `pgx/v5`, `prometheus/client_golang`, `testcontainers-go` (Postgres module), Postgres 17, vanilla JS + EventSource, Docker Compose, GitHub Actions, Render + Neon.
+**Tech Stack:** Go 1.27, `net/http`, `log/slog`, `pgx/v5`, `prometheus/client_golang`, Postgres 17, vanilla JS + EventSource, Docker Compose, GitHub Actions, Render + Neon.
 
 **Spec:** `docs/specs/2026-12-24-call-dashboard-design.md` (read it first; section numbers below refer to it). The contract is `ASSIGNMENT.md`. The reference vendor is `simulator/sim.mjs`.
 
@@ -310,7 +310,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error            // embedd
   - `ListRunsNewestFirst`.
 - [ ] **Step 2: Write** `memstore_test.go`: `storetest.RunContract(t, func(*testing.T) store.Store { return memstore.New() })`, plus a `Ping` test. **Run** → FAIL.
 - [ ] **Step 3: Implement** `store.go` interfaces and `memstore` (mutex, maps, a `clock func() time.Time` field for `received_at`). **Run** → PASS, 100.0%.
-- [ ] **Step 4: Write the integration tests** `postgres_test.go`: a `TestMain` starts `postgres:17-alpine` with testcontainers (`postgres.Run(ctx, "postgres:17-alpine", postgres.BasicWaitStrategies())`). Then:
+- [ ] **Step 4: Write the integration tests** `postgres_test.go`: `TestMain` connects to the compose-started Postgres via `TEST_DATABASE_URL` and fails fast if it is unset (`docker compose up -d --wait db`). Then:
   - `TestPostgres_Contract`: `RunContract` with a fresh database per test, made with `CREATE DATABASE t_<n>`.
   - `TestPostgres_ConcurrentDuplicateInsert` (Review Focus 2): 20 goroutines call `InsertBatch([e1])` → exactly one `true`.
   - `TestPostgres_ConcurrentProjectSameCall`: 10 goroutines project different events of one call → the final state equals a sequential fold.
@@ -493,7 +493,7 @@ Routes: `POST /webhooks/calls` → Webhook (wrapped in `BodyLimit(1<<20)`); `GET
 - [ ] **Step 1: Write** `Dockerfile`: multi-stage, `golang:1.27` build with `CGO_ENABLED=0`, then `gcr.io/distroless/static:nonroot`, `EXPOSE 8080`. `docker-compose.yml`: `db` (postgres:17-alpine, healthcheck `pg_isready`) and `app` (build ., `env_file: .env`, `DATABASE_URL` overridden to `postgres://app:app@db:5432/calls?sslmode=disable`, `depends_on: db: condition: service_healthy`, port 8080). `.env.example`: every variable from spec §13 with its sample value, and `WEBHOOK_SECRETS=local-dev-secret`.
 - [ ] **Step 2: Write** `scripts/e2e.sh`: `docker compose up -d --build`, poll `http://localhost:8080/readyz` for up to 60 s, then for seed in 1 2 3 4 5 run `node simulator/sim.mjs --url http://localhost:8080/webhooks/calls --secret local-dev-secret --pack all --seed $seed`. Fail on any non-zero exit. Then run the hidden-check smoke tests with curl: an unsigned POST → 401, an invalid body with a valid signature → 400, an unknown type → 200, a second identical POST → 200 duplicate.
 - [ ] **Step 3: Run** `cp .env.example .env && scripts/e2e.sh` → expected: `10 of 10 checks passed` ×5 and all smoke assertions OK. Fix any failures before continuing, using superpowers:systematic-debugging.
-- [ ] **Step 4: Write** `ci.yml`: on push/PR, steps setup-go 1.27 → `go vet ./...` → `scripts/coverage.sh` (Docker is available on ubuntu-latest for testcontainers) → `scripts/e2e.sh`.
+- [ ] **Step 4: Write** `ci.yml`: on push/PR, steps setup-go 1.27 → `go vet ./...` → `scripts/coverage.sh` (runs `docker compose up -d --wait db` itself) → `scripts/e2e.sh`.
 - [ ] **Step 5: Commit** `feat: server wiring, compose, e2e simulator runs and CI`.
 
 ---
