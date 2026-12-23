@@ -47,14 +47,17 @@ if ((ready == 0)); then
 fi
 pass "readyz"
 
+sim_log=$(mktemp)
 for seed in $SEEDS; do
   if node simulator/sim.mjs --url "$BASE_URL/webhooks/calls" --secret "$SECRET" \
-      --pack all --seed "$seed" >/dev/null; then
+      --pack all --seed "$seed" >"$sim_log" 2>&1; then
     pass "simulator --pack all --seed $seed"
   else
     fail "simulator --pack all --seed $seed"
+    cat "$sim_log" >&2
   fi
 done
+rm -f "$sim_log"
 
 sign() { printf '%s' "$1" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}'; }
 
