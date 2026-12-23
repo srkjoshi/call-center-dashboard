@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Prepare .env
+        run: cp .env.example .env
+
+      - name: Unit + integration tests, 100% coverage gate
+        run: scripts/coverage.sh
+
+      - name: End-to-end with the vendor simulator
+        run: scripts/e2e.sh
+
+      - name: App logs on failure
+        if: failure()
+        run: docker compose logs app

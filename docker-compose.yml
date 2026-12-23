@@ -11,3 +11,16 @@ services:
       test: ["CMD", "pg_isready", "-U", "app", "-d", "calls"]
       interval: 1s
       retries: 30
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      # The app reaches Postgres by its compose service name, not localhost.
+      DATABASE_URL: postgres://app:app@db:5432/calls?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
