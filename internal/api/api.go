@@ -27,9 +27,14 @@ const (
 	runsLimit      = 50
 	pingInterval   = 15 * time.Second
 	readyTimeout   = 2 * time.Second
-	staticPattern  = "GET /"
-	cookieName     = "dash_token"
-	dashboardCSP   = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+	// /api/stats waits up to statsWait, polling every statsPoll, for events
+	// already accepted but not yet projected, so a reader right after a 2xx
+	// sees them; past the wait it answers with the state as it is.
+	statsWait     = time.Second
+	statsPoll     = 25 * time.Millisecond
+	staticPattern = "GET /"
+	cookieName    = "dash_token"
+	dashboardCSP  = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
 )
 
 // Deps is everything the router serves from.
@@ -81,6 +86,10 @@ func (a *api) stats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "missing_field", "run_id", "run_id is required")
 		return
 	}
+	if err := a.awaitProjection(r.Context(), runID); err != nil {
+		a.unavailable(w, r, "stats", err, "run_id", runID)
+		return
+	}
 	rs, err := a.d.Store.RunState(r.Context(), runID)
 	if err != nil {
 		a.unavailable(w, r, "stats", err, "run_id", runID)
@@ -88,6 +97,25 @@ func (a *api) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, stats.Compute(rs.Calls, rs.Agents))
+}
+
+// awaitProjection returns once runID has no pending events, statsWait has
+// passed or ctx is done. Only a store error is an error.
+func (a *api) awaitProjection(ctx context.Context, runID string) error {
+	deadline := time.Now().Add(statsWait)
+	tick := time.NewTicker(statsPoll)
+	defer tick.Stop()
+	for {
+		pending, err := a.d.Store.Pending(ctx, runID)
+		if err != nil || !pending || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
 }
 
 type runView struct {

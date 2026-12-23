@@ -35,6 +35,8 @@ type Store interface {
 	// Unprocessed lists events neither processed nor failed, received at least
 	// olderThan ago, oldest first, at most limit.
 	Unprocessed(ctx context.Context, olderThan time.Duration, limit int) ([]event.Event, error)
+	// Pending reports whether runID has events that are neither processed nor failed.
+	Pending(ctx context.Context, runID string) (bool, error)
 	// RunState returns the run's projection, calls by call_id and agents by
 	// agent_id. An unknown run gives a zero RunState with Run.RunID set.
 	RunState(ctx context.Context, runID string) (domain.RunState, error)

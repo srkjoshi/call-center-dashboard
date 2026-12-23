@@ -176,3 +176,15 @@ func (s *Store) ListRuns(_ context.Context, limit int) ([]domain.Run, error) {
 
 // Ping implements store.Store; the in-memory store is always reachable.
 func (s *Store) Ping(context.Context) error { return nil }
+
+// Pending implements store.Store.
+func (s *Store) Pending(_ context.Context, runID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.events {
+		if rec.ev.RunID == runID && !rec.processed && !rec.failed {
+			return true, nil
+		}
+	}
+	return false, nil
+}

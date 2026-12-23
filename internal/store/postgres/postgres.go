@@ -241,6 +241,14 @@ func (db *DB) Unprocessed(ctx context.Context, olderThan time.Duration, limit in
 	})
 }
 
+// Pending implements store.Store.
+func (db *DB) Pending(ctx context.Context, runID string) (bool, error) {
+	var pending bool
+	err := db.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM events
+		WHERE run_id = $1 AND processed_at IS NULL AND NOT failed)`, runID).Scan(&pending)
+	return pending, err
+}
+
 // RunState implements store.Store from one consistent snapshot.
 func (db *DB) RunState(ctx context.Context, runID string) (domain.RunState, error) {
 	tx, err := db.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

@@ -35,6 +35,7 @@ func RunContract(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"MarkAttemptFailedAfterFive", markAttemptFailedAfterFive},
 		{"MarkAttemptFailedUnknown", markAttemptFailedUnknown},
 		{"ListRunsNewestFirst", listRunsNewestFirst},
+		{"PendingUntilProjectedOrFailed", pendingUntilProjectedOrFailed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, newStore(t)) })
@@ -198,6 +199,21 @@ func listRunsNewestFirst(t *testing.T, s store.Store) {
 	equal(t, "limited", runIDs(runs), []string{"rB", "rC"})
 }
 
+func pendingUntilProjectedOrFailed(t *testing.T, s store.Store) {
+	equal(t, "unknown run", pending(t, s, "r1"), false)
+	e1, e2 := queued(t, "e1", "r1", "c1", t0), queued(t, "e2", "r1", "c2", t0)
+	insert(t, s, e1, e2, queued(t, "e3", "rOther", "c1", t0))
+	equal(t, "inserted, unprojected", pending(t, s, "r1"), true)
+	project(t, s, e1)
+	equal(t, "one still unprojected", pending(t, s, "r1"), true)
+	for range store.MaxAttempts {
+		_, err := s.MarkAttemptFailed(t.Context(), "e2")
+		noErr(t, err)
+	}
+	equal(t, "projected or failed", pending(t, s, "r1"), false)
+	equal(t, "other run unaffected", pending(t, s, "rOther"), true)
+}
+
 // --- event builders ---
 
 func queued(t fataler, id, run, call string, at time.Time) event.Event {
@@ -259,6 +275,13 @@ func unprocessed(t *testing.T, s store.Store, olderThan time.Duration, limit int
 	evs, err := s.Unprocessed(t.Context(), olderThan, limit)
 	noErr(t, err)
 	return evs
+}
+
+func pending(t *testing.T, s store.Store, runID string) bool {
+	t.Helper()
+	p, err := s.Pending(t.Context(), runID)
+	noErr(t, err)
+	return p
 }
 
 func ids(evs []event.Event) []string {

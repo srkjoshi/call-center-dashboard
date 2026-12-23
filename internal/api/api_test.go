@@ -13,8 +13,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"callcenter/internal/auth"
@@ -193,6 +195,99 @@ func TestStats_MatchesCompute(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("stats = %+v, want %+v", got, want)
+	}
+}
+
+func statsOf(t *testing.T, w *httptest.ResponseRecorder) stats.Stats {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d; body %s", w.Code, w.Body.String())
+	}
+	var got stats.Stats
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestStats_WaitsForPendingProjection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := memstore.New()
+		evs := fixtureEvents("r1")
+		project(t, st, evs[:4]...)
+		if _, err := st.InsertBatch(t.Context(), evs[4:]); err != nil {
+			t.Fatal(err)
+		}
+		var projector sync.WaitGroup
+		defer projector.Wait()
+		projector.Go(func() {
+			time.Sleep(100 * time.Millisecond)
+			for _, ev := range evs[4:] {
+				_ = st.Project(context.Background(), ev)
+			}
+		})
+		start := time.Now()
+		got := statsOf(t, get(t, newFixture(st), "/api/stats?run_id=r1"))
+		if waited := time.Since(start); waited < 100*time.Millisecond || waited > 150*time.Millisecond {
+			t.Errorf("waited %v, want just after the 100ms projection", waited)
+		}
+		if got.TotalCalls != 4 || got.Abandoned != 1 || got.Agents.OnCall != 1 {
+			t.Errorf("stats = %+v, want the fully projected run", got)
+		}
+	})
+}
+
+func TestStats_PendingTimeoutAnswersCurrentState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := memstore.New()
+		evs := fixtureEvents("r1")
+		project(t, st, evs[:4]...)
+		if _, err := st.InsertBatch(t.Context(), evs[4:]); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		got := statsOf(t, get(t, newFixture(st), "/api/stats?run_id=r1"))
+		if waited := time.Since(start); waited < time.Second || waited > time.Second+50*time.Millisecond {
+			t.Errorf("waited %v, want about 1s", waited)
+		}
+		if got.TotalCalls != 2 || got.Answered != 2 {
+			t.Errorf("stats = %+v, want the state projected so far", got)
+		}
+	})
+}
+
+func TestStats_PendingStopsWhenRequestEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := memstore.New()
+		if _, err := st.InsertBatch(t.Context(), fixtureEvents("r1")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		f := newFixture(st)
+		start := time.Now()
+		w := f.do(t, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/stats?run_id=r1", nil))
+		if waited := time.Since(start); waited > 250*time.Millisecond {
+			t.Errorf("waited %v after the request ended", waited)
+		}
+		if w.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200 with the current state", w.Code)
+		}
+	})
+}
+
+// pendingFailsStore fails only Pending.
+type pendingFailsStore struct{ *memstore.Store }
+
+func (pendingFailsStore) Pending(context.Context, string) (bool, error) {
+	return false, errors.New("pending broke")
+}
+
+func TestStats_PendingErrorIs503(t *testing.T) {
+	f := newFixture(pendingFailsStore{memstore.New()})
+	wantErr(t, get(t, f, "/api/stats?run_id=r1"), http.StatusServiceUnavailable, "unavailable", "", "")
+	if !strings.Contains(f.logs.String(), "pending broke") {
+		t.Errorf("store error not logged: %s", f.logs.String())
 	}
 }
 
