@@ -170,6 +170,17 @@ func TestApply_AgentLatestWins(t *testing.T) {
 	}
 }
 
+func TestApply_AgentNameKeptWhenNewerStatusHasNone(t *testing.T) {
+	_, _, a := applyAll(agentEv("e1", 1, "available", "Ann"), agentEv("e2", 2, "on_call", ""))
+	if a.Status != "on_call" || a.StatusEventID != "e2" || a.Name != "Ann" {
+		t.Fatalf("got %+v, want on_call from e2 keeping the name Ann", a)
+	}
+	_, _, a = applyAll(agentEv("e1", 1, "available", "Ann"), agentEv("e2", 2, "on_call", ""), agentEv("e3", 3, "break", "Ann B"))
+	if a.Name != "Ann B" {
+		t.Fatalf("got %+v, want a newer non-empty name to replace it", a)
+	}
+}
+
 func TestApply_UnannouncedAgentCreatedWithoutStatus(t *testing.T) {
 	_, c, a := applyAll(callEv(event.CallAnswered, 5, "a1"))
 	if a.Status != "" || a.StatusAt != nil || a.Name != "" {

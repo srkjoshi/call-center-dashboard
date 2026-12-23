@@ -75,6 +75,9 @@ func applyCall(c *Call, ev event.Event) {
 }
 
 // applyAgentStatus keeps the status with the greatest (occurred_at, event_id).
+// A winning event without a name keeps the name already known. That is only
+// as good as arrival order: a nameless newest status that arrives before an
+// older named one leaves the name empty.
 func applyAgentStatus(a *Agent, ev event.Event) {
 	if a.StatusAt != nil {
 		if ev.OccurredAt.Before(*a.StatusAt) {
@@ -85,7 +88,10 @@ func applyAgentStatus(a *Agent, ev event.Event) {
 		}
 	}
 	at := ev.OccurredAt
-	a.Status, a.StatusAt, a.StatusEventID, a.Name = ev.Data.Status, &at, ev.EventID, ev.Data.Name
+	a.Status, a.StatusAt, a.StatusEventID = ev.Data.Status, &at, ev.EventID
+	if ev.Data.Name != "" {
+		a.Name = ev.Data.Name
+	}
 }
 
 // earlier reports whether t is strictly before a; a nil a counts as unset.
