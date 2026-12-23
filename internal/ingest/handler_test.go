@@ -296,7 +296,8 @@ func TestHandler_Metrics(t *testing.T) {
 		want        float64
 	}{
 		{"202", "call.answered", 2},
-		{"200", "call.transferred", 1},
+		{"200", "other", 1},
+		{"200", "call.transferred", 0}, // never the raw sender value
 		{"400", "unknown", 1},
 		{"405", "unknown", 1},
 	} {

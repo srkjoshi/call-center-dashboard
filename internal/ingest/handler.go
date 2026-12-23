@@ -55,7 +55,7 @@ func NewHandler(a auth.Authenticator, s Submitter, ackTimeout time.Duration, m *
 // reply describes one response, for writing, metrics and logging.
 type reply struct {
 	status   int
-	typ      string // event type label; "unknown" until decoded
+	typ      string // metric label: a known event type, "other" (unknown type) or "unknown" (not decoded)
 	code     string // error code, or the success status
 	field    string
 	message  string
@@ -102,7 +102,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request, start time.Time
 
 	ev, err := h.decode(body)
 	if errors.Is(err, event.ErrUnknownType) {
-		return reply{status: http.StatusOK, typ: string(ev.Type), code: "ignored", eventID: ev.EventID}
+		// Never label with the sender's raw type: that would be unbounded cardinality.
+		return reply{status: http.StatusOK, typ: "other", code: "ignored", eventID: ev.EventID}
 	}
 	if err != nil {
 		var verr *event.ValidationError
@@ -117,7 +118,7 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request, start time.Time
 	cancel()
 	h.m.AckLatency.Observe(time.Since(start).Seconds())
 
-	rp := reply{typ: string(ev.Type), eventID: ev.EventID}
+	rp := reply{typ: string(ev.Type), eventID: ev.EventID} // Decode succeeded, so one of the five known types
 	switch {
 	case err == nil && res == Accepted: // err first: the Result is meaningless when err != nil
 		rp.status, rp.code = http.StatusAccepted, "accepted"
