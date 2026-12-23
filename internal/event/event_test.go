@@ -221,8 +221,15 @@ func TestDecode_TimestampOffsets(t *testing.T) {
 }
 
 func TestValidationError_Error(t *testing.T) {
-	e := &ValidationError{Code: "missing_field", Field: "run_id", Message: "required"}
-	if got := e.Error(); got != "run_id: required" {
-		t.Errorf("got %q", got)
+	for _, tc := range []struct {
+		e    *ValidationError
+		want string
+	}{
+		{&ValidationError{Code: "missing_field", Field: "run_id", Message: "required"}, "run_id: required"},
+		{&ValidationError{Code: "invalid_json", Message: "body is not valid JSON"}, "body is not valid JSON"},
+	} {
+		if got := tc.e.Error(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
 	}
 }

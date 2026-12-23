@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -72,12 +73,16 @@ func newRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-// Recover turns a handler panic into a 500 "internal" error and logs it with
-// its stack. http.ErrAbortHandler is re-panicked so net/http can abort the
-// connection as intended.
-func Recover(l *slog.Logger) Middleware {
+// Recover turns a handler panic into a 500 "internal" error, logs it with
+// its stack and counts it in http_panics_total. If the response had already
+// started (header or body written), no error body can be sent: the panic is
+// logged and counted, then http.ErrAbortHandler is panicked so net/http
+// aborts the connection. An inbound http.ErrAbortHandler is re-panicked
+// untouched, neither logged nor counted.
+func Recover(l *slog.Logger, m *obs.Metrics) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &startedWriter{ResponseWriter: w}
 			defer func() {
 				v := recover()
 				if v == nil {
@@ -86,19 +91,52 @@ func Recover(l *slog.Logger) Middleware {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
+				m.Panics.Inc()
 				l.ErrorContext(r.Context(), "panic",
-					"panic", v,
+					"panic", fmt.Sprint(v),
 					"stack", string(debug.Stack()),
 					"request_id", RequestIDFrom(r.Context()),
 					"method", r.Method,
 					"path", r.URL.Path,
 				)
+				if sw.started {
+					panic(http.ErrAbortHandler)
+				}
 				WriteError(w, http.StatusInternalServerError, "internal", "", "internal error")
 			}()
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(sw, r)
 		})
 	}
 }
+
+// startedWriter records whether the final response has started. 1xx
+// informational headers do not count. It forwards Flush so SSE works behind
+// it, and Unwrap so http.ResponseController reaches the original.
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (s *startedWriter) WriteHeader(code int) {
+	if code >= 200 {
+		s.started = true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *startedWriter) Write(b []byte) (int, error) {
+	s.started = true
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *startedWriter) Flush() {
+	s.started = true
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *startedWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // statusWriter records the response status. It forwards Flush so SSE works
 // behind it, and Unwrap so http.ResponseController reaches the original.
@@ -108,7 +146,7 @@ type statusWriter struct {
 }
 
 func (s *statusWriter) WriteHeader(code int) {
-	if s.status == 0 {
+	if s.status == 0 && code >= 200 { // 1xx is informational, not the final status
 		s.status = code
 	}
 	s.ResponseWriter.WriteHeader(code)
@@ -132,6 +170,13 @@ func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 // AccessLog logs one line per request and observes
 // http_request_duration_seconds{route,status}. route is the matched mux
 // pattern, or "unmatched", never the raw path.
+//
+// Required order: RequestID must wrap AccessLog (outside it) so the log line
+// carries the ID; Recover must sit inside AccessLog so a recovered panic is
+// logged with its 500. Nothing between AccessLog and the ServeMux may replace
+// the *http.Request (r.WithContext, r.Clone): the route label reads r.Pattern,
+// which the mux sets on the request it was given, and a replaced request
+// leaves AccessLog's copy without it.
 func AccessLog(l *slog.Logger, m *obs.Metrics) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

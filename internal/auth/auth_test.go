@@ -161,6 +161,8 @@ func TestFromConfig(t *testing.T) {
 		{"bogus", S, T}, {"", S, T},
 		{"hmac", nil, T}, {"token", S, nil},
 		{"hmac+token", nil, T}, {"hmac+token", S, nil},
+		{"hmac", []string{""}, nil}, {"token", nil, []string{"a", ""}},
+		{"hmac+token", []string{"s", ""}, T}, {"hmac+token", S, []string{""}},
 	} {
 		if a, err := FromConfig(c.mode, c.s, c.t); err == nil || a != nil {
 			t.Fatalf("%q %v %v: want error, got %v", c.mode, c.s, c.t, err)

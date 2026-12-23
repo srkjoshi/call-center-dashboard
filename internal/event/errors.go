@@ -20,6 +20,9 @@ type ValidationError struct {
 }
 
 func (e *ValidationError) Error() string {
+	if e.Field == "" {
+		return e.Message
+	}
 	return e.Field + ": " + e.Message
 }
 

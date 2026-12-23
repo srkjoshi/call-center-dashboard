@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -111,7 +112,8 @@ func None() Authenticator { return none{} }
 func (none) Authenticate(http.Header, []byte) error { return nil }
 
 // FromConfig builds the authenticator for a WEBHOOK_AUTH_MODE value. Modes
-// that need secrets or tokens fail closed when the list is empty.
+// that need secrets or tokens fail closed when the list is empty, and any
+// empty item is rejected (config drops blanks; this is defence in depth).
 func FromConfig(mode string, secrets, tokens []string) (Authenticator, error) {
 	needSecrets := mode == "hmac" || mode == "hmac+token"
 	needTokens := mode == "token" || mode == "hmac+token"
@@ -120,6 +122,12 @@ func FromConfig(mode string, secrets, tokens []string) (Authenticator, error) {
 	}
 	if needTokens && len(tokens) == 0 {
 		return nil, fmt.Errorf("auth mode %q requires at least one token", mode)
+	}
+	if slices.Contains(secrets, "") {
+		return nil, errors.New("auth secrets must not be empty")
+	}
+	if slices.Contains(tokens, "") {
+		return nil, errors.New("auth tokens must not be empty")
 	}
 	switch mode {
 	case "hmac":

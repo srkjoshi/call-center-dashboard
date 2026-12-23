@@ -104,7 +104,8 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	raw := str("SLA_ALERT_THRESHOLD", "80")
-	if v, err := strconv.ParseFloat(raw, 64); err != nil || v < 0 || v > 100 {
+	// The negated range check also rejects NaN, for which every comparison is false.
+	if v, err := strconv.ParseFloat(raw, 64); err != nil || !(v >= 0 && v <= 100) {
 		fail("SLA_ALERT_THRESHOLD", "must be a number in [0, 100], got %q", raw)
 	} else {
 		c.SLAAlertThreshold = v

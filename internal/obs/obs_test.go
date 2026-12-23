@@ -38,6 +38,7 @@ func TestNewMetricsRegistersAll(t *testing.T) {
 	m.SSEClients.Inc()
 	m.DuplicateConflicts.Inc()
 	m.HTTPDuration.WithLabelValues("GET /x", "200").Observe(0.001)
+	m.Panics.Inc()
 
 	fams, err := m.Reg.Gather()
 	if err != nil {
@@ -52,7 +53,7 @@ func TestNewMetricsRegistersAll(t *testing.T) {
 		"ingest_batch_commit_seconds", "ingest_queue_depth", "projection_lag_seconds",
 		"projector_errors_total", "events_failed_total", "sse_clients",
 		"webhook_duplicate_conflicts_total", "http_request_duration_seconds",
-		"go_goroutines",
+		"http_panics_total", "go_goroutines",
 	} {
 		if !got[name] {
 			t.Errorf("metric %q not gathered", name)

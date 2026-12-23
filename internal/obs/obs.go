@@ -28,6 +28,7 @@ type Metrics struct {
 	SSEClients         prometheus.Gauge
 	DuplicateConflicts prometheus.Counter
 	HTTPDuration       *prometheus.HistogramVec // labels: route, status
+	Panics             prometheus.Counter
 }
 
 // NewMetrics creates all collectors and registers them, plus the Go and
@@ -73,13 +74,16 @@ func NewMetrics() *Metrics {
 			Name: "http_request_duration_seconds", Help: "HTTP request duration by route pattern and status.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"route", "status"}),
+		Panics: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "http_panics_total", Help: "Handler panics recovered by the HTTP middleware.",
+		}),
 	}
 	m.Reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.WebhookRequests, m.AckLatency, m.BatchSize, m.BatchCommit, m.QueueDepth,
 		m.ProjectionLag, m.ProjectorErrors, m.EventsFailed, m.SSEClients,
-		m.DuplicateConflicts, m.HTTPDuration,
+		m.DuplicateConflicts, m.HTTPDuration, m.Panics,
 	)
 	return m
 }

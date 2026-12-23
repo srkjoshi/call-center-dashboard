@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -100,9 +101,10 @@ func TestRequestIDFromEmptyContext(t *testing.T) {
 
 func TestRecoverPanicReturns500AndLogs(t *testing.T) {
 	l, buf := newTestLogger()
+	m := obs.NewMetrics()
 	h := Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
-	}), RequestID(), Recover(l))
+	}), RequestID(), Recover(l, m))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
@@ -128,11 +130,125 @@ func TestRecoverPanicReturns500AndLogs(t *testing.T) {
 	if line["request_id"] != rec.Header().Get("X-Request-ID") {
 		t.Fatalf("request_id = %v", line["request_id"])
 	}
+	if line["method"] != "GET" || line["path"] != "/" {
+		t.Fatalf("method/path = %v %v", line["method"], line["path"])
+	}
+	if n := testutil.ToFloat64(m.Panics); n != 1 {
+		t.Fatalf("http_panics_total = %v", n)
+	}
+}
+
+func TestRecoverAfterResponseStartedAborts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(http.ResponseWriter)
+		body  string
+	}{
+		{"after write", func(w http.ResponseWriter) { _, _ = io.WriteString(w, "partial") }, "partial"},
+		{"after header", func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, buf := newTestLogger()
+			m := obs.NewMetrics()
+			h := Recover(l, m)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tc.start(w)
+				panic("late boom")
+			}))
+			rec := httptest.NewRecorder()
+			func() {
+				defer func() {
+					if r := recover(); r != http.ErrAbortHandler {
+						t.Fatalf("recovered %v, want ErrAbortHandler", r)
+					}
+				}()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			}()
+			if rec.Body.String() != tc.body {
+				t.Fatalf("body = %q, want %q (no JSON error appended)", rec.Body.String(), tc.body)
+			}
+			if !strings.Contains(buf.String(), `"panic":"late boom"`) {
+				t.Fatalf("log = %q", buf.String())
+			}
+			if n := testutil.ToFloat64(m.Panics); n != 1 {
+				t.Fatalf("http_panics_total = %v", n)
+			}
+		})
+	}
+}
+
+func TestRecoverAfterInformationalHeaderStillWrites500(t *testing.T) {
+	// A 1xx is not the final response, so the 500 can still be sent. A real
+	// server is used because httptest.ResponseRecorder treats 1xx as final.
+	l, _ := newTestLogger()
+	srv := httptest.NewServer(Recover(l, obs.NewMetrics())(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		panic("boom")
+	})))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), `"internal"`) {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+}
+
+type panicValue struct {
+	Code int
+	Why  string
+}
+
+func TestRecoverLogsPanicValueWithSprint(t *testing.T) {
+	l, buf := newTestLogger()
+	v := panicValue{Code: 7, Why: "disk full"}
+	h := Recover(l, obs.NewMetrics())(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(v)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("log = %q", buf.String())
+	}
+	if want := fmt.Sprint(v); line["panic"] != want {
+		t.Fatalf("panic = %#v, want %q", line["panic"], want)
+	}
+}
+
+func TestRecoverWriterFlushes(t *testing.T) {
+	l, _ := newTestLogger()
+	var isFlusher bool
+	h := Recover(l, obs.NewMetrics())(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var f http.Flusher
+		f, isFlusher = w.(http.Flusher)
+		if isFlusher {
+			_, _ = io.WriteString(w, "data: x\n\n")
+			f.Flush()
+		}
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if !isFlusher || !rec.Flushed || rec.Body.String() != "data: x\n\n" {
+		t.Fatalf("flusher=%v flushed=%v body=%q", isFlusher, rec.Flushed, rec.Body.String())
+	}
+}
+
+func TestStartedWriterFlushWithoutUnderlyingFlusher(t *testing.T) {
+	sw := &startedWriter{ResponseWriter: noFlushWriter{httptest.NewRecorder()}}
+	sw.Flush() // must not panic
+	if sw.Unwrap() == nil {
+		t.Fatal("Unwrap returned nil")
+	}
 }
 
 func TestRecoverPassesNormalRequests(t *testing.T) {
 	l, buf := newTestLogger()
-	h := Recover(l)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := Recover(l, obs.NewMetrics())(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	rec := httptest.NewRecorder()
@@ -144,7 +260,8 @@ func TestRecoverPassesNormalRequests(t *testing.T) {
 
 func TestRecoverRepanicsErrAbortHandler(t *testing.T) {
 	l, buf := newTestLogger()
-	h := Recover(l)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	m := obs.NewMetrics()
+	h := Recover(l, m)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(http.ErrAbortHandler)
 	}))
 	defer func() {
@@ -153,6 +270,9 @@ func TestRecoverRepanicsErrAbortHandler(t *testing.T) {
 		}
 		if buf.Len() != 0 {
 			t.Fatalf("abort must not be logged: %q", buf.String())
+		}
+		if n := testutil.ToFloat64(m.Panics); n != 0 {
+			t.Fatalf("abort must not be counted: %v", n)
 		}
 	}()
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
@@ -191,6 +311,25 @@ func TestAccessLogLogsAndObserves(t *testing.T) {
 		t.Fatalf("series = %d", n)
 	}
 	assertHTTPSeries(t, m, "GET /tea", "418")
+}
+
+func TestAccessLogIgnoresInformationalStatus(t *testing.T) {
+	l, buf := newTestLogger()
+	m := obs.NewMetrics()
+	h := AccessLog(l, m)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusOK)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line["status"] != float64(200) {
+		t.Fatalf("status = %v", line["status"])
+	}
+	assertHTTPSeries(t, m, "unmatched", "200")
 }
 
 func TestAccessLogUnmatchedRouteAndImplicit200(t *testing.T) {
