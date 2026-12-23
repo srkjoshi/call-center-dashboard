@@ -521,3 +521,33 @@ Behaviour (spec §9): a run selector from `/api/runs` (polled every 5 s, default
 - [ ] **Step 3: `README.md`**: prerequisites (Docker 24+ with Compose v2, Node 18+ for the simulator, Go 1.27 only for tests); start = `git clone …`, `cd …`, `cp .env.example .env`, `docker compose up -d --build` (4 commands); local URLs (dashboard `http://localhost:8080/`, webhook `…/webhooks/calls`, stats `…/api/stats?run_id=`, metrics `…/metrics`); the env var table naming `WEBHOOK_SECRETS`; the simulator command with `--secret local-dev-secret`; tests (`scripts/coverage.sh`, `scripts/e2e.sh`); the honest time spent. Verify by following it in a fresh clone in a temp directory.
 - [ ] **Step 4: `DESIGN.md`**: spec §4 diagram, §7 data model and merges, three trade-offs (Postgres+group commit over a broker; derived status over a state machine; full snapshots over deltas on SSE), §11 scaling, and what was cut / known bugs. 1–2 pages. **`AI_NOTES.md`**: tools; two overrides from this session (for example, rejecting "ack before durable" async, and the Excalidraw browser preview hanging, replaced with a local render); one part the user wrote themselves (the user fills this in).
 - [ ] **Step 5: Commit** `docs: README, DESIGN, AI notes, render blueprint`.
+### Task 15: Scale load test (separate from the provided simulator)
+
+**Goal:** demonstrate throughput AND correctness at scale: many concurrent runs, every run's /api/stats verified against its known expected answer.
+
+**Files:**
+- Create: `loadtest/scale.mjs` (Node 18+, ESM, zero dependencies)
+- Modify: `README.md` (add a short "Load test" section), `DESIGN.md` (add a 2–4 line "Measured locally" note in the scaling section with the numbers you actually measured)
+- Do NOT modify `simulator/sim.mjs`.
+
+**Interfaces:**
+- Consumes (read-only import): `import { build, CHECKS } from '../simulator/sim.mjs'` — `build(name, seed, runId)` returns `{ plan: [{body}], expected }`; `expected` keys: total_calls, answered, abandoned, in_progress, waiting, avg_wait_seconds, sla_percent, 'agents.available', 'agents.on_call', 'agents.break', 'agents.offline'. Importing sim.mjs must not trigger its CLI (it guards on `import.meta.url === argv[1]`).
+- Produces CLI:
+  `node loadtest/scale.mjs --url <webhook url> --secret <s> [--runs 500] [--concurrency 64] [--rate 0] [--seed 1] [--stats-url <url>] [--metrics-url <url>] [--timeout-ms 3000] [--settle-ms 30000] [--checks a,b,c]`
+  - `--runs N`: N runs, cycling through check names (default all except `empty_run` plus a few `empty_run`s — include empty_run every 10th run); run_id = `scale-<check>-<seed>-<stamp>-<i>`; seed per run = `seed + i`.
+  - Per-run event order is the plan order from build() (keeps its shuffles/dupes). Runs are interleaved round-robin (one event from each active run in turn) so many runs are in flight at once.
+  - `--concurrency C`: max in-flight POSTs. `--rate R`: target total requests/s (0 = unlimited) via a simple token bucket.
+  - Each POST signed exactly like sim.mjs (`x-signature: sha256=<hex HMAC of raw body>`), `content-type: application/json`, timeout `--timeout-ms`, up to 3 retries with 300/600/900 ms backoff on non-2xx/timeout (same as the vendor).
+  - Metrics: wall time, requests sent (incl. retries), achieved req/s, status histogram (202, 200, 4xx, 503, 0=timeout/network), retries, ack latency p50/p95/p99/max (ms, per attempt).
+  - Group commit evidence: GET `--metrics-url` (default derived: `<origin>/metrics`) before and after; parse `ingest_batch_size_sum` and `ingest_batch_size_count` → report batches and average batch size for the test window. If metrics unreachable, report "n/a".
+  - Verification: after the last POST, poll `/api/stats?run_id=` for all runs (concurrency 32) until every run matches expected (counts exact; avg_wait_seconds and sla_percent within 0.5 — same tolerance as sim.mjs) or `--settle-ms` elapses. Report catch-up time (last POST → all correct) and `correct/total`; list up to 10 mismatching runs with their wrong metrics.
+  - Output: human summary to stderr; full JSON report to stdout. Exit 0 iff no delivery problems and all runs correct; 1 otherwise; 2 on usage error. `--help` prints usage.
+- Code quality: small functions (arg parsing, plan generation/interleave, pool+token bucket, poster with retry, percentile, metrics scrape, verifier, report). Keep it readable (~250–350 lines).
+
+**Steps:**
+- [ ] Implement `loadtest/scale.mjs`.
+- [ ] `node --check loadtest/scale.mjs`; `node loadtest/scale.mjs --help` exits 0; a bad flag exits 2.
+- [ ] Run against the local compose stack (`docker compose up -d --build --wait` if not running; secret `local-dev-secret`): (a) smoke `--runs 20`; (b) `--runs 500 --concurrency 64`; (c) a higher one, e.g. `--runs 2000 --concurrency 128`. All must report all runs correct. Capture the summaries in the report.
+- [ ] If a run fails verification or 503s appear, investigate the root cause before changing anything; if the fix is in Go code, STOP and report DONE_WITH_CONCERNS with evidence (the controller routes Go fixes through TDD) — do not change Go code in this task.
+- [ ] README "Load test" section (command + what it reports + one line of measured results) and DESIGN.md "Measured locally" note (machine-independent caveat: laptop, Docker, single instance).
+- [ ] Commit: `feat(loadtest): scale load test with per-run correctness verification`.
