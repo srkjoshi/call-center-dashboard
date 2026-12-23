@@ -349,21 +349,27 @@ func TestHub_StopsAfterRunCtxDone(t *testing.T) {
 	})
 }
 
-// A slow load that finishes after a newer one must not overwrite it.
-func TestHub_DropsStaleLoadResult(t *testing.T) {
+// A loader that stalls across several coalesce windows never has a second
+// load of the same run running beside it; one follow-up load runs after it.
+func TestHub_OneLoadInFlightPerRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		var calls atomic.Int32
-		m := obs.NewMetrics()
+		var calls, active, maxActive atomic.Int32
+		var version atomic.Int32
 		hub := NewHub(func(ctx context.Context, run string) (Snapshot, error) {
 			n := calls.Add(1)
+			a := active.Add(1)
+			defer active.Add(-1)
+			if a > maxActive.Load() {
+				maxActive.Store(a)
+			}
 			if n == 1 {
 				<-release
 			}
 			s := BuildSnapshot(emptyState(run), t0)
-			s.Stats.TotalCalls = int(n)
+			s.Stats.TotalCalls = int(version.Load())
 			return s, nil
-		}, 10*time.Millisecond, m, slog.New(slog.DiscardHandler))
+		}, 10*time.Millisecond, obs.NewMetrics(), slog.New(slog.DiscardHandler))
 		ctx, stop := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { hub.Run(ctx); close(done) }()
@@ -372,18 +378,86 @@ func TestHub_DropsStaleLoadResult(t *testing.T) {
 		defer cancel()
 
 		hub.Notify("r")
-		time.Sleep(20 * time.Millisecond)
-		synctest.Wait() // load 1 is blocked
-		hub.Notify("r")
-		time.Sleep(20 * time.Millisecond)
-		synctest.Wait() // load 2 done and delivered
-		if s, ok := recvNow(t, ch); !ok || s.Stats.TotalCalls != 2 {
-			t.Fatalf("got %+v (ok=%v), want load 2", s, ok)
+		time.Sleep(15 * time.Millisecond)
+		synctest.Wait()           // load 1 is blocked
+		for i := 1; i <= 5; i++ { // 5 coalesce windows of notifications
+			version.Store(int32(i))
+			hub.Notify("r")
+			time.Sleep(10 * time.Millisecond)
+			synctest.Wait()
+		}
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("loads started while one was in flight: %d, want 1", n)
 		}
 		close(release)
 		synctest.Wait()
-		if s, ok := recvNow(t, ch); ok {
-			t.Fatalf("stale load 1 delivered: %+v", s)
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		if n := calls.Load(); n != 2 {
+			t.Fatalf("loads = %d, want exactly one follow-up", n)
+		}
+		if m := maxActive.Load(); m != 1 {
+			t.Fatalf("max concurrent loads = %d, want 1", m)
+		}
+		if s, ok := recvNow(t, ch); !ok || s.Stats.TotalCalls != 5 {
+			t.Fatalf("got %+v (ok=%v), want the latest state (5)", s, ok)
+		}
+	})
+}
+
+func TestHub_LoadTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &logBuf{}
+		hub := NewHub(func(ctx context.Context, _ string) (Snapshot, error) {
+			<-ctx.Done() // a stalled store
+			return Snapshot{}, ctx.Err()
+		}, 10*time.Millisecond, obs.NewMetrics(), slog.New(slog.NewJSONHandler(logs, nil)))
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { hub.Run(ctx); close(done) }()
+		defer func() { stop(); <-done }()
+		ch, cancel := hub.Subscribe("r")
+		defer cancel()
+
+		start := time.Now()
+		hub.Notify("r")
+		time.Sleep(10*time.Millisecond + loadTimeout)
+		synctest.Wait()
+		if !strings.Contains(logs.String(), "deadline exceeded") {
+			t.Fatalf("after %v logs = %s, want a load timeout", time.Since(start), logs.String())
+		}
+		if _, ok := recvNow(t, ch); ok {
+			t.Fatal("snapshot delivered after a timed-out load")
+		}
+	})
+}
+
+func TestHub_UnsubscribeDuringLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		hub := NewHub(func(ctx context.Context, run string) (Snapshot, error) {
+			calls.Add(1)
+			<-release
+			return BuildSnapshot(emptyState(run), t0), nil
+		}, 10*time.Millisecond, obs.NewMetrics(), slog.New(slog.DiscardHandler))
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { hub.Run(ctx); close(done) }()
+		defer func() { stop(); <-done }()
+		ch, cancel := hub.Subscribe("r")
+
+		hub.Notify("r")
+		time.Sleep(15 * time.Millisecond)
+		synctest.Wait() // load is blocked
+		cancel()
+		close(release)
+		synctest.Wait()
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("loads = %d, want 1", n)
+		}
+		if _, ok := recvNow(t, ch); ok {
+			t.Fatal("snapshot delivered to a subscriber that left during the load")
 		}
 	})
 }

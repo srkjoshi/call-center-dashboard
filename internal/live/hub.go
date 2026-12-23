@@ -9,26 +9,30 @@ import (
 	"callcenter/internal/obs"
 )
 
+// loadTimeout bounds one snapshot load so a stalled store cannot hold a load forever.
+const loadTimeout = 5 * time.Second
+
 // Hub fans run snapshots out to subscribers. Notify marks a run changed; the
 // first Notify for a run schedules one load after the coalesce window, and
-// further Notifies inside the window are absorbed. Only runs with
-// subscribers are loaded.
+// further Notifies inside the window are absorbed. At most one load per run
+// is in flight: a Notify during a load marks the run dirty, and one more load
+// is scheduled when it finishes. Only runs with subscribers are loaded.
 type Hub struct {
 	load     Loader
 	coalesce time.Duration
 	m        *obs.Metrics
 	l        *slog.Logger
 
-	mu      sync.Mutex
-	ctx     context.Context // set by Run; nil until then
-	topics  map[string]*topic
-	pending map[string]bool // a load is scheduled (or waits for Run)
-	seq     uint64          // orders loads so a slow, older load never overwrites a newer one
+	mu       sync.Mutex
+	ctx      context.Context // set by Run; nil until then
+	topics   map[string]*topic
+	pending  map[string]bool // a load timer is scheduled (or waits for Run)
+	inflight map[string]bool // a load is running
+	dirty    map[string]bool // notified while a load was running
 }
 
 type topic struct {
 	subs map[*subscriber]struct{}
-	sent uint64 // seq of the last delivered load
 }
 
 type subscriber struct{ ch chan Snapshot }
@@ -38,11 +42,12 @@ func NewHub(load Loader, coalesce time.Duration, m *obs.Metrics, l *slog.Logger)
 	return &Hub{
 		load: load, coalesce: coalesce, m: m, l: l,
 		topics: map[string]*topic{}, pending: map[string]bool{},
+		inflight: map[string]bool{}, dirty: map[string]bool{},
 	}
 }
 
-// Run enables loading until ctx is done; loads use ctx. Notifications that
-// arrived before Run are delivered once it starts.
+// Run enables loading until ctx is done; loads derive from ctx. Notifications
+// that arrived before Run are delivered once it starts.
 func (h *Hub) Run(ctx context.Context) {
 	h.mu.Lock()
 	h.ctx = ctx
@@ -69,7 +74,11 @@ func (h *Hub) Notify(runID string) {
 }
 
 func (h *Hub) scheduleLocked(id string) {
-	if h.topics[id] == nil || h.pending[id] {
+	switch {
+	case h.topics[id] == nil, h.pending[id]:
+		return
+	case h.inflight[id]:
+		h.dirty[id] = true
 		return
 	}
 	h.pending[id] = true
@@ -85,29 +94,34 @@ func (h *Hub) startTimerLocked(id string) {
 // refresh loads id's snapshot and delivers it to the run's subscribers.
 func (h *Hub) refresh(id string) {
 	h.mu.Lock()
-	delete(h.pending, id) // later Notifies schedule a fresh load
+	delete(h.pending, id)
 	ctx := h.ctx
-	h.seq++
-	seq := h.seq
-	subscribed := h.topics[id] != nil
-	h.mu.Unlock()
-	if !subscribed || ctx.Err() != nil {
+	if h.topics[id] == nil || ctx.Err() != nil {
+		h.mu.Unlock()
 		return
 	}
+	h.inflight[id] = true
+	h.mu.Unlock()
 
-	snap, err := h.load(ctx, id)
+	lctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	snap, err := h.load(lctx, id)
+	cancel()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.inflight, id)
+	if h.dirty[id] {
+		delete(h.dirty, id)
+		h.scheduleLocked(id)
+	}
 	if err != nil {
 		h.l.Error("load snapshot", "run_id", id, "err", err)
 		return
 	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	t := h.topics[id]
-	if t == nil || seq < t.sent {
+	if t == nil {
 		return
 	}
-	t.sent = seq
 	for s := range t.subs {
 		// Buffer 1, latest wins: drop the stale snapshot, then send. Only
 		// this goroutine (holding mu) sends, so the send cannot block.
