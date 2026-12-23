@@ -48,6 +48,16 @@ node simulator/sim.mjs --url http://localhost:8080/webhooks/calls --secret local
 
 `local-dev-secret` is the sample value of `WEBHOOK_SECRETS` in `.env.example`. Add `--rate 3` to watch the dashboard update, or `--seed <n>` to change the data.
 
+## Load test
+
+```bash
+node loadtest/scale.mjs --url http://localhost:8080/webhooks/calls --secret local-dev-secret --runs 500 --concurrency 64
+```
+
+`loadtest/scale.mjs` reuses the simulator's event generator to send many runs at once, interleaved and signed like the vendor. It reports throughput, the status mix, retries, ack latency p50/p95/p99/max, and the group-commit batch count and average size from `/metrics`. Then it polls `/api/stats` until every run matches its expected answer, and reports how many runs are correct and how long that took after the last POST. It prints a summary to stderr and a JSON report to stdout, and exits 0 only if every event was delivered and every run is correct. Add `--rate <req/s>` to cap the send rate and `--settle-ms <ms>` to wait longer. Run `--help` for all flags.
+
+Measured on a laptop (Docker, 2 CPUs): 500 runs (24.8k events) at 7.6k req/s, p99 ack 16 ms, all 500 runs correct 16 s after the last POST. 2,000 runs (99.5k events) at a capped 2,000 req/s: all runs correct 0.4 s after the last POST.
+
 ## Environment variables
 
 All of them are listed in [`.env.example`](.env.example) with safe sample values. **The webhook secret is `WEBHOOK_SECRETS`.**

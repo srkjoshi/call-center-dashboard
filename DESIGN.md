@@ -70,6 +70,8 @@ A property test applies random permutations and duplications of generated runs a
 - **Projection:** consumers per partition apply the same pure merges; dedup becomes a `(account_id, event_id)` key in the projection store, and commutative merges mean no global ordering is needed. Store: Postgres hash-partitioned by account (or Citus), stats kept as incremental counters per run; raw events to ClickHouse or object storage (≈216 GB/day, 7 days hot).
 - **Live fan-out:** projectors publish run changes on NATS or Redis pub/sub to SSE gateway pods, which group subscribers by `account_id/run_id`.
 
+**Measured locally** (`loadtest/scale.mjs`, one instance on a laptop, Docker with 2 CPUs, local Postgres; the numbers depend on the machine): ingest acks about 10k events/s at concurrency 128, p99 23 ms, about 90 events per group commit, with no 503s. Projection keeps up somewhere between 2k and 4k events/s: 2,000 runs at a capped 2,000 req/s were all correct 0.4 s after the last POST, and at 4,000 req/s after 4.9 s. A 10k/s burst fills the shard buffers. The overflow is left to the sweeper, which re-routes at most 500 events/s, so 2,000 runs took 135 s to become correct. They all did, so nothing was lost. Projection throughput is the first limit to raise, by batching projections and sweeping faster.
+
 ## What I cut, known limits, and two more days
 
 **Cut:** Sentry and tracing (panics are logged with stack and counted in `http_panics_total`), per-IP rate limiting, an AI feature, browser tests for the dashboard (JS is outside the coverage gate).
