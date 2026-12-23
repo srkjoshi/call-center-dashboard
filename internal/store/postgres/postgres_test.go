@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"callcenter/internal/domain"
 	"callcenter/internal/event"
@@ -475,5 +476,70 @@ func TestPostgres_SurrogatePairRoundTrips(t *testing.T) {
 	}
 	if len(evs) != 1 || evs[0].Data.Name != "Ann \U0001F600" {
 		t.Fatalf("round trip: got %+v", evs)
+	}
+}
+
+// TestPostgres_ProjectCommitsAsync observes synchronous_commit from inside the
+// statements themselves: triggers on events record the setting when ingest
+// inserts a row and when Project marks it processed.
+func TestPostgres_ProjectCommitsAsync(t *testing.T) {
+	db := fresh(t)
+	ctx := t.Context()
+	if _, err := db.pool.Exec(ctx, `
+		CREATE TABLE sync_seen (op text, setting text);
+		CREATE FUNCTION record_sync() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			INSERT INTO sync_seen VALUES (TG_OP, current_setting('synchronous_commit'));
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER record_sync AFTER INSERT OR UPDATE OF processed_at ON events
+			FOR EACH ROW EXECUTE FUNCTION record_sync();`); err != nil {
+		t.Fatal(err)
+	}
+	const n = 20
+	for i := range n {
+		ev := mustDecode(t, fmt.Sprintf(`{"event_id":"e%d","run_id":"r1","type":"call.queued","occurred_at":"2025-06-01T10:00:00Z","call_id":"c%d"}`, i, i))
+		if _, err := db.InsertBatch(ctx, []event.Event{ev}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Project(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _ := db.pool.Query(ctx, `SELECT op || '=' || setting, count(*)::int FROM sync_seen GROUP BY 1`)
+	got, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (string, error) {
+		var k string
+		var c int
+		err := r.Scan(&k, &c)
+		return fmt.Sprintf("%s x%d", k, c), err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := []string{fmt.Sprintf("INSERT=on x%d", n), fmt.Sprintf("UPDATE=off x%d", n)}; !slices.Equal(got, want) {
+		t.Fatalf("synchronous_commit seen %v, want %v (ingest sync, projection async)", got, want)
+	}
+
+	// SET LOCAL ends with the transaction: every pooled connection is back on.
+	var conns []*pgxpool.Conn
+	defer func() {
+		for _, c := range conns {
+			c.Release()
+		}
+	}()
+	for range db.pool.Stat().TotalConns() {
+		c, err := db.pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+		var setting string
+		if err := c.QueryRow(ctx, "SHOW synchronous_commit").Scan(&setting); err != nil {
+			t.Fatal(err)
+		}
+		if setting != "on" {
+			t.Fatalf("pooled connection has synchronous_commit=%s after Project, want on", setting)
+		}
 	}
 }
