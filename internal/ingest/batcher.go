@@ -74,6 +74,7 @@ func NewBatcher(log store.EventLog, o BatcherOptions, m *obs.Metrics, l *slog.Lo
 // committed. It returns ErrOverloaded at once if the queue is full,
 // ErrUnavailable if the commit failed or the Batcher has shut down, and
 // ctx.Err() if ctx ends first (the event may still be committed).
+// The Result is meaningless when err != nil.
 func (b *Batcher) Submit(ctx context.Context, ev event.Event) (Result, error) {
 	ev.ReceivedAt = time.Now().UTC()
 	req := request{ev: ev, reply: make(chan result, 1)}
