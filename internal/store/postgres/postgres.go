@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,10 +24,20 @@ var (
 )
 
 // DB is a migrated connection pool.
-type DB struct{ pool *pgxpool.Pool }
+type DB struct {
+	pool *pgxpool.Pool
+	log  *slog.Logger
+}
+
+// Option configures Open.
+type Option func(*DB)
+
+// WithLogger sets the logger for background work such as Listen; by default
+// nothing is logged.
+func WithLogger(l *slog.Logger) Option { return func(db *DB) { db.log = l } }
 
 // Open connects to url and applies migrations.
-func Open(ctx context.Context, url string) (*DB, error) {
+func Open(ctx context.Context, url string, opts ...Option) (*DB, error) {
 	pool, err := newPool(ctx, url)
 	if err != nil {
 		return nil, err
@@ -35,7 +46,11 @@ func Open(ctx context.Context, url string) (*DB, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &DB{pool: pool}, nil
+	db := &DB{pool: pool, log: slog.New(slog.DiscardHandler)}
+	for _, opt := range opts {
+		opt(db)
+	}
+	return db, nil
 }
 
 func newPool(ctx context.Context, url string) (*pgxpool.Pool, error) {

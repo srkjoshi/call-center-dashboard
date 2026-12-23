@@ -255,6 +255,9 @@ func TestDecode_UnstorableCharacters(t *testing.T) {
 		{"valid surrogate pair", `\ud83d\ude00`, "\U0001F600"},
 		{"raw emoji", "\U0001F600", "\U0001F600"},
 		{"escaped backslash before u0000", `\\u0000`, `\u0000`},
+		{"escaped backslash then NUL escape", `\\\u0000`, ""},
+		{"valid surrogate pair upper hex", `\uD83D\uDE00`, "\U0001F600"},
+		{"valid surrogate pair mixed case", `\uD83d\uDe00`, "\U0001F600"},
 		{"other escapes", `A\"n\n`, "A\"n\n"},
 	}
 	for _, c := range cases {

@@ -127,7 +127,7 @@ func (s *Store) Unprocessed(_ context.Context, olderThan time.Duration, limit in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cutoff := s.now().Add(-olderThan)
-	var out []event.Event
+	out := []event.Event{}
 	for _, rec := range s.events {
 		if !rec.processed && !rec.failed && !rec.ev.ReceivedAt.After(cutoff) {
 			out = append(out, rec.ev)
@@ -143,7 +143,7 @@ func (s *Store) Unprocessed(_ context.Context, olderThan time.Duration, limit in
 func (s *Store) RunState(_ context.Context, runID string) (domain.RunState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := domain.RunState{Run: s.runs[runID]}
+	st := domain.RunState{Run: s.runs[runID], Calls: []domain.Call{}, Agents: []domain.Agent{}}
 	st.Run.RunID = runID
 	for k, c := range s.calls {
 		if k.run == runID {
@@ -164,7 +164,7 @@ func (s *Store) RunState(_ context.Context, runID string) (domain.RunState, erro
 func (s *Store) ListRuns(_ context.Context, limit int) ([]domain.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []domain.Run
+	out := []domain.Run{}
 	for _, r := range s.runs {
 		out = append(out, r)
 	}

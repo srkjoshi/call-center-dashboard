@@ -95,8 +95,14 @@ func projectWithoutInsert(t *testing.T, s store.Store) {
 func unknownRunIsEmpty(t *testing.T, s store.Store) {
 	st := runState(t, s, "nope")
 	equal(t, "run", st.Run, domain.Run{RunID: "nope"})
-	equal(t, "calls", len(st.Calls), 0)
-	equal(t, "agents", len(st.Agents), 0)
+	// Empty results are non-nil empty slices in every store, so callers can
+	// encode them as [] without a nil check.
+	equal(t, "calls", st.Calls, []domain.Call{})
+	equal(t, "agents", st.Agents, []domain.Agent{})
+	runs, err := s.ListRuns(t.Context(), 10)
+	noErr(t, err)
+	equal(t, "runs", runs, []domain.Run{})
+	equal(t, "unprocessed", unprocessed(t, s, 0, 10), []event.Event{})
 }
 
 func runStateSorted(t *testing.T, s store.Store) {

@@ -20,12 +20,19 @@ func (db *DB) Notify(ctx context.Context, runID string) error {
 }
 
 // Listen calls fn with the run id of every notification on run_changed. It
-// blocks until ctx is done and returns ctx.Err(); a lost connection is
-// re-established after a 1 s backoff. Notifications sent while disconnected
-// are lost, so consumers should resync from RunState after a reconnect.
+// blocks until ctx is done and returns ctx.Err(). A failed connect, LISTEN or
+// wait is logged at WARN and retried after a 1 s backoff.
+//
+// Notifications sent while disconnected are lost, so after every successful
+// LISTEN (the first and each reconnect) Listen calls fn("") once before any
+// run id: an empty runID means "notifications may have been missed — refresh
+// everything".
 func (db *DB) Listen(ctx context.Context, fn func(runID string)) error {
 	for {
-		_ = db.listenOnce(ctx, fn) // any error means reconnect, or stop if ctx is done
+		err := db.listenOnce(ctx, fn) // never nil: it returns only on failure
+		if ctx.Err() == nil {
+			db.log.WarnContext(ctx, "listen: reconnecting", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -45,6 +52,9 @@ func (db *DB) listenOnce(ctx context.Context, fn func(runID string)) error {
 	defer conn.Close(context.Background()) //nolint:errcheck // best effort on a dead or done connection
 
 	_, err = conn.Exec(ctx, "LISTEN "+channel)
+	if err == nil {
+		fn("") // anything sent before this LISTEN was missed
+	}
 	for err == nil {
 		var n *pgconn.Notification
 		if n, err = conn.WaitForNotification(ctx); err == nil {

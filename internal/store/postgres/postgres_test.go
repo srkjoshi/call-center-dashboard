@@ -3,14 +3,18 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -186,34 +190,32 @@ func listen(t *testing.T, db *DB) (<-chan string, context.CancelFunc, <-chan err
 	return got, cancel, done
 }
 
-// notifyUntil keeps notifying until a notification arrives (LISTEN may not be
-// registered yet) or 2 s pass.
-func notifyUntil(t *testing.T, db *DB, got <-chan string, runID string) {
+// expect waits up to 3 s (the 1 s backoff plus a reconnect) for the next run id.
+func expect(t *testing.T, got <-chan string, want string) {
 	t.Helper()
-	deadline := time.After(2 * time.Second)
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if err := db.Notify(t.Context(), runID); err != nil {
-			t.Fatal(err)
+	select {
+	case r := <-got:
+		if r != want {
+			t.Fatalf("got %q, want %q", r, want)
 		}
-		select {
-		case r := <-got:
-			if r != runID {
-				t.Fatalf("got %q, want %q", r, runID)
-			}
-			return
-		case <-tick.C:
-		case <-deadline:
-			t.Fatalf("no notification for %q within 2s", runID)
-		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no notification %q within 3s", want)
+	}
+}
+
+func notify(t *testing.T, db *DB, runID string) {
+	t.Helper()
+	if err := db.Notify(t.Context(), runID); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestPostgres_NotifyListen(t *testing.T) {
 	db := fresh(t)
 	got, cancel, done := listen(t, db)
-	notifyUntil(t, db, got, "run-42")
+	expect(t, got, "") // refresh-all once LISTEN is registered, before any run id
+	notify(t, db, "run-42")
+	expect(t, got, "run-42")
 
 	cancel()
 	select {
@@ -226,21 +228,53 @@ func TestPostgres_NotifyListen(t *testing.T) {
 	}
 }
 
-func TestPostgres_ListenReconnects(t *testing.T) {
-	db := fresh(t)
-	got, _, _ := listen(t, db)
-	notifyUntil(t, db, got, "before")
+// syncBuffer is a bytes.Buffer safe for the logger and the test to share.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
 
-	// Kill the listening backend; Listen must reconnect after its 1 s backoff.
-	if _, err := db.pool.Exec(t.Context(),
-		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = 'LISTEN run_changed' AND pid <> pg_backend_pid()`); err != nil {
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestPostgres_ListenReconnects(t *testing.T) {
+	logs := &syncBuffer{}
+	db, err := Open(t.Context(), freshURL(t), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1200 * time.Millisecond)
-	for len(got) > 0 { // drop notifications from before the kill
-		<-got
+	t.Cleanup(db.Close)
+	got, _, _ := listen(t, db)
+	expect(t, got, "")
+
+	// Kill this database's listening backend; Listen must reconnect after its
+	// 1 s backoff and signal refresh-all again.
+	if _, err := db.pool.Exec(t.Context(),
+		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE query = 'LISTEN run_changed' AND datname = current_database() AND pid <> pg_backend_pid()`); err != nil {
+		t.Fatal(err)
 	}
-	notifyUntil(t, db, got, "after")
+	expect(t, got, "")
+	notify(t, db, "r1")
+	expect(t, got, "r1")
+
+	var rec struct{ Level, Msg, Err string }
+	line, _, _ := strings.Cut(logs.String(), "\n")
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		t.Fatalf("log %q: %v", logs.String(), err)
+	}
+	if rec.Level != "WARN" || rec.Msg != "listen: reconnecting" || rec.Err == "" {
+		t.Fatalf("reconnect log = %+v, want WARN listen: reconnecting with err", rec)
+	}
 }
 
 func TestPostgres_MigrateIdempotent(t *testing.T) {
