@@ -69,7 +69,8 @@ func run() int {
 		log.Error("database unavailable", "err", err)
 		return 1
 	}
-	defer db.Close()
+	// db is closed explicitly at the end, and only once every worker using it
+	// has stopped: pgxpool's Close waits for connections still in use.
 
 	// Workers stop in stages on shutdown, each with its own context, so every
 	// stage still feeds the next while it drains: the batcher's final commit
@@ -100,6 +101,15 @@ func run() int {
 	}
 	webhook := ingest.NewHandler(authn, batcher, cfg.AckTimeout, metrics, log, handlerOpts...)
 
+	// Bind before starting anything, so "server started" means reachable and
+	// a taken port fails fast.
+	ln, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(cfg.Port)))
+	if err != nil {
+		log.Error("http listen failed", "port", cfg.Port, "err", err)
+		db.Close()
+		return 1
+	}
+
 	var ingestWG, projWG, bgWG sync.WaitGroup
 	ingestWG.Go(func() { batcher.Run(ingestCtx) })
 	projWG.Go(func() { router.Run(projCtx) })
@@ -111,7 +121,6 @@ func run() int {
 	// explicitly; webhook requests are left to finish their acks.
 	streamsDone := make(chan struct{})
 	srv := &http.Server{
-		Addr: net.JoinHostPort("", strconv.Itoa(cfg.Port)),
 		Handler: api.NewRouter(api.Deps{
 			Store:             db,
 			Webhook:           webhook,
@@ -133,7 +142,7 @@ func run() int {
 	srv.RegisterOnShutdown(func() { close(streamsDone) })
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.ListenAndServe() }()
+	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("server started", "port", cfg.Port, "env", cfg.Env, "auth_mode", cfg.AuthMode,
 		"dashboard_protected", cfg.DashboardToken != "")
 
@@ -163,13 +172,24 @@ func run() int {
 		{"projectors", stopProj, &projWG},
 		{"background", stopBg, &bgWG},
 	}
-	for _, s := range stages {
+	drained := true
+	for i, s := range stages {
 		s.cancel()
 		if !waitFor(s.wg, deadline) {
 			log.Warn("shutdown drain timed out; unprocessed events are swept on next start",
 				"stage", s.name, "budget", drainTimeout)
+			for _, rest := range stages[i+1:] {
+				rest.cancel()
+			}
+			drained = false
 			break
 		}
+	}
+	if drained {
+		db.Close()
+	} else {
+		// A worker still holds a connection, and Close would wait for it.
+		log.Warn("database pool close skipped: workers still running")
 	}
 	log.Info("shutdown complete")
 	return code
