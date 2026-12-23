@@ -338,6 +338,7 @@ func TestBatcher_OnCommittedOnlyNewEvents(t *testing.T) {
 				t.Fatalf("err = %v", o.err)
 			}
 		}
+		synctest.Wait() // replies go out before onCommitted runs
 
 		h.mu.Lock()
 		defer h.mu.Unlock()
