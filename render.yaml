@@ -1,0 +1,19 @@
+# Render Blueprint: one free Docker web service. The database is Neon (free
+# Postgres); its URL and the webhook secret are set in the Render dashboard,
+# never committed (sync: false makes Render prompt for them).
+services:
+  - type: web
+    name: callcenter
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /readyz
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: WEBHOOK_AUTH_MODE
+        value: hmac
+      - key: DATABASE_URL
+        sync: false
+      - key: WEBHOOK_SECRETS
+        sync: false
