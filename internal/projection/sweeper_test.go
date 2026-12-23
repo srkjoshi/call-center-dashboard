@@ -46,7 +46,7 @@ func TestSweeper_StartupPassThenPeriodic(t *testing.T) {
 			t.Fatal(err)
 		}
 		proc := &projecting{s: ms}
-		r := NewRouter(2, 10, proc)
+		r := newTestRouter(2, 10, proc)
 		l, logs := newLogger()
 		sw := NewSweeper(ms, r, time.Second, 500*time.Millisecond, 100, l)
 
@@ -100,7 +100,7 @@ func TestSweeper_StoreErrorContinues(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		es := &erroringStore{Store: memstore.New()}
 		l, logs := newLogger()
-		sw := NewSweeper(es, NewRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l)
+		sw := NewSweeper(es, newTestRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l)
 		done := make(chan struct{})
 		go func() { sw.Run(ctx); close(done) }()
 
@@ -177,7 +177,7 @@ func runSweeper(t *testing.T, sw *Sweeper) (stop func()) {
 func TestSweeper_FullPassesRunBackToBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ss := newScripted(events("r", 0, 3), events("r", 3, 3), events("r", 6, 1))
-		r := NewRouter(1, 100, &recorder{}) // not running: events stay queued
+		r := newTestRouter(1, 100, &recorder{}) // not running: events stay queued
 		l, logs := newLogger()
 		stop := runSweeper(t, NewSweeper(ss, r, time.Second, 2*time.Second, 3, l))
 
@@ -209,7 +209,7 @@ func TestSweeper_FullPassesRunBackToBack(t *testing.T) {
 func TestSweeper_FullShardBacksOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ss := newScripted(events("r", 0, 3))
-		r := NewRouter(1, 1, &recorder{}) // not running: room for one event
+		r := newTestRouter(1, 1, &recorder{}) // not running: room for one event
 		sw := NewSweeper(ss, r, time.Second, 2*time.Second, 3, slog.New(slog.DiscardHandler))
 		if sw.fullBackoff != 50*time.Millisecond {
 			t.Fatalf("fullBackoff = %v, want 50ms", sw.fullBackoff)
@@ -235,7 +235,7 @@ func TestSweeper_AlreadyQueuedBacksOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		evs := events("r", 0, 3)
 		ss := newScripted(evs, evs)
-		r := NewRouter(1, 100, &recorder{}) // not running: events stay queued
+		r := newTestRouter(1, 100, &recorder{}) // not running: events stay queued
 		sw := NewSweeper(ss, r, time.Second, 2*time.Second, 3, slog.New(slog.DiscardHandler))
 		stop := runSweeper(t, sw)
 
@@ -265,7 +265,7 @@ func (blockingStore) Unprocessed(ctx context.Context, _ time.Duration, _ int) ([
 func TestSweeper_UnprocessedTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l, logs := newLogger()
-		stop := runSweeper(t, NewSweeper(blockingStore{memstore.New()}, NewRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l))
+		stop := runSweeper(t, NewSweeper(blockingStore{memstore.New()}, newTestRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l))
 		time.Sleep(opTimeout)
 		synctest.Wait()
 		if !strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), "deadline exceeded") {
@@ -278,7 +278,7 @@ func TestSweeper_UnprocessedTimesOut(t *testing.T) {
 func TestSweeper_CancelDuringPassLogsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l, logs := newLogger()
-		stop := runSweeper(t, NewSweeper(blockingStore{memstore.New()}, NewRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l))
+		stop := runSweeper(t, NewSweeper(blockingStore{memstore.New()}, newTestRouter(1, 1, &recorder{}), time.Second, 2*time.Second, 500, l))
 		synctest.Wait() // blocked in the startup pass
 		stop()
 		if logs.Len() != 0 {

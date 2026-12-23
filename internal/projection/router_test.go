@@ -1,16 +1,25 @@
 package projection
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"callcenter/internal/event"
+	"callcenter/internal/obs"
 )
+
+func newTestRouter(shards, buffer int, p Processor) *Router {
+	return NewRouter(shards, buffer, p, obs.NewMetrics(), slog.New(slog.DiscardHandler))
+}
 
 // goid returns the current goroutine's id, parsed from its stack header.
 func goid() string {
@@ -72,7 +81,7 @@ func TestShardFor_StableAndInRange(t *testing.T) {
 func TestRouter_SameRunSequential(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{}
-		r := NewRouter(4, 100, rec)
+		r := newTestRouter(4, 100, rec)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { r.Run(ctx); close(done) }()
@@ -112,7 +121,7 @@ func TestRouter_SameRunSequential(t *testing.T) {
 func TestRouter_FullShardDrops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{gate: make(chan struct{})}
-		r := NewRouter(1, 1, rec)
+		r := newTestRouter(1, 1, rec)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { r.Run(ctx); close(done) }()
@@ -143,7 +152,7 @@ func TestRouter_FullShardDrops(t *testing.T) {
 func TestRouter_DrainsOnShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{}
-		r := NewRouter(2, 10, rec)
+		r := newTestRouter(2, 10, rec)
 		for i := range 5 {
 			r.Route(ev("a", i))
 			r.Route(ev("b", i))
@@ -172,7 +181,7 @@ func TestRouter_DrainsOnShutdown(t *testing.T) {
 func TestRouter_DeduplicatesQueuedEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{gate: make(chan struct{})}
-		r := NewRouter(1, 10, rec)
+		r := newTestRouter(1, 10, rec)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { r.Run(ctx); close(done) }()
@@ -210,6 +219,62 @@ func TestRouter_DeduplicatesQueuedEvents(t *testing.T) {
 		<-done
 		if n := len(rec.snapshot()); n != 3 {
 			t.Fatalf("processed %d, want 3 after re-delivery", n)
+		}
+	})
+}
+
+// panicky panics on the events in bad and records the rest.
+type panicky struct {
+	recorder
+	bad map[string]bool
+}
+
+func (p *panicky) Process(ctx context.Context, ev event.Event) {
+	if p.bad[ev.EventID] {
+		panic("boom on " + ev.EventID)
+	}
+	p.recorder.Process(ctx, ev)
+}
+
+func TestRouter_RecoversProcessorPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		m := obs.NewMetrics()
+		p := &panicky{bad: map[string]bool{"r-0": true}}
+		r := NewRouter(1, 10, p, m, slog.New(slog.NewJSONHandler(&logs, nil)))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { r.Run(ctx); close(done) }()
+
+		r.Route(ev("r", 0))
+		r.Route(ev("r", 1))
+		synctest.Wait()
+		if calls := p.snapshot(); len(calls) != 1 || calls[0].ev.EventID != "r-1" {
+			t.Fatalf("processed %v, want r-1 after the panic on r-0", calls)
+		}
+		if n := r.Inflight(); n != 0 {
+			t.Fatalf("Inflight = %d, want 0 (panicked event untracked)", n)
+		}
+		if got := testutil.ToFloat64(m.ProjectorErrors); got != 1 {
+			t.Errorf("projector_errors_total = %v, want 1", got)
+		}
+		out := logs.String()
+		for _, want := range []string{`"level":"ERROR"`, `"event_id":"r-0"`, `"run_id":"r"`, "boom on r-0", `"stack":"`, "panicky"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("log missing %s: %s", want, out)
+			}
+		}
+
+		// The panicked event can be routed again (e.g. by the sweeper).
+		p.bad = nil
+		if !r.Route(ev("r", 0)) {
+			t.Fatal("re-routing the panicked event dropped")
+		}
+		synctest.Wait()
+		cancel()
+		<-done
+		if n := len(p.snapshot()); n != 2 {
+			t.Fatalf("processed %d, want 2", n)
 		}
 	})
 }

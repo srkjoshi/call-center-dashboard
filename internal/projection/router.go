@@ -5,10 +5,14 @@ package projection
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 
 	"callcenter/internal/event"
+	"callcenter/internal/obs"
 )
 
 // Processor handles one event.
@@ -22,15 +26,18 @@ type Processor interface {
 type Router struct {
 	shards []chan event.Event
 	p      Processor
+	m      *obs.Metrics
+	l      *slog.Logger
 
 	mu     sync.Mutex
 	queued map[string]struct{} // event IDs buffered or in Process
 }
 
 // NewRouter returns a router with shards goroutines, each with a buffer of
-// buffer events, all handing events to p.
-func NewRouter(shards, buffer int, p Processor) *Router {
-	r := &Router{shards: make([]chan event.Event, shards), p: p, queued: map[string]struct{}{}}
+// buffer events, all handing events to p. A panic in p is logged to l and
+// counted in m's projector errors.
+func NewRouter(shards, buffer int, p Processor, m *obs.Metrics, l *slog.Logger) *Router {
+	r := &Router{shards: make([]chan event.Event, shards), p: p, m: m, l: l, queued: map[string]struct{}{}}
 	for i := range r.shards {
 		r.shards[i] = make(chan event.Event, buffer)
 	}
@@ -84,12 +91,23 @@ func (r *Router) Inflight() int {
 }
 
 // process hands ev to the Processor and then stops tracking it, so a later
-// delivery of the same event is queued again.
+// delivery of the same event is queued again. A panic in the Processor is
+// logged and counted, and the shard goes on with its next event; the event
+// stays unprocessed, so the sweeper retries it.
 func (r *Router) process(ctx context.Context, ev event.Event) {
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.queued, ev.EventID)
+	}()
+	defer func() {
+		if v := recover(); v != nil {
+			r.m.ProjectorErrors.Inc()
+			r.l.Error("projector panic", "event_id", ev.EventID, "run_id", ev.RunID,
+				"panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+		}
+	}()
 	r.p.Process(ctx, ev)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.queued, ev.EventID)
 }
 
 // RouteAll routes each of evs. It fits the Batcher's onCommitted hook.

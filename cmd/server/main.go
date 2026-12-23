@@ -86,7 +86,7 @@ func run() int {
 	// even if LISTEN never delivers (e.g. through a transaction pooler);
 	// NOTIFY still reaches other instances.
 	projector := projection.NewProjector(db, store.MultiNotifier(store.NotifierFunc(hub.NotifyCtx), db), metrics, log)
-	router := projection.NewRouter(cfg.Shards, shardBuffer, projector)
+	router := projection.NewRouter(cfg.Shards, shardBuffer, projector, metrics, log)
 	batcher := ingest.NewBatcher(db, ingest.BatcherOptions{
 		MaxBatch:  cfg.BatchMax,
 		MaxWait:   cfg.BatchWait,
