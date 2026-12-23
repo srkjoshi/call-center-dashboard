@@ -355,3 +355,19 @@ func TestPostgres_MigrateFailureRollsBack(t *testing.T) {
 		t.Fatalf("failed migration was recorded (%d rows)", n)
 	}
 }
+
+func TestPostgres_SurrogatePairRoundTrips(t *testing.T) {
+	db := fresh(t)
+	ev := mustDecode(t, `{"event_id":"e1","run_id":"r1","type":"agent.status_changed","occurred_at":"2025-06-01T10:00:00Z",`+
+		`"agent_id":"a1","data":{"status":"available","name":"Ann \ud83d\ude00"}}`)
+	if _, err := db.InsertBatch(t.Context(), []event.Event{ev}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := db.Unprocessed(t.Context(), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Data.Name != "Ann \U0001F600" {
+		t.Fatalf("round trip: got %+v", evs)
+	}
+}

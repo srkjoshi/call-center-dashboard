@@ -66,6 +66,9 @@ func (f fields) required(key string) (string, *ValidationError) {
 // Decode parses and validates a webhook body.
 // It returns a *ValidationError, ErrUnknownType (with the envelope filled), or nil.
 func Decode(body []byte) (Event, error) {
+	if !storable(body) {
+		return Event{}, invalid("body", "contains characters that cannot be stored (NUL, unpaired surrogate or invalid UTF-8)")
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	var top fields
 	if err := dec.Decode(&top); err != nil || top == nil {

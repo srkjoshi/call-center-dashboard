@@ -233,3 +233,52 @@ func TestValidationError_Error(t *testing.T) {
 		}
 	}
 }
+
+func TestDecode_UnstorableCharacters(t *testing.T) {
+	// name is spliced into the JSON source as-is, so escapes stay escapes.
+	withName := func(name string) []byte {
+		return []byte(`{"event_id":"e1","run_id":"r1","type":"agent.status_changed","occurred_at":"2026-01-15T23:52:07Z",` +
+			`"agent_id":"a1","data":{"status":"available","name":"` + name + `"}}`)
+	}
+	cases := []struct {
+		name, src string
+		want      string // decoded name; "" means rejected as unstorable
+	}{
+		{"NUL escape", `Ann\u0000`, ""},
+		{"lone high surrogate upper hex", `\uD800`, ""},
+		{"lone high surrogate", `\ud800`, ""},
+		{"high surrogate then non-low escape", `\uD83D\u0041`, ""},
+		{"high surrogate then plain text", `\ud83dx`, ""},
+		{"lone low surrogate", `\udc00`, ""},
+		{"raw NUL byte", "Ann\x00", ""},
+		{"invalid UTF-8", "Ann\xff", ""},
+		{"valid surrogate pair", `\ud83d\ude00`, "\U0001F600"},
+		{"raw emoji", "\U0001F600", "\U0001F600"},
+		{"escaped backslash before u0000", `\\u0000`, `\u0000`},
+		{"other escapes", `A\"n\n`, "A\"n\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ev, err := Decode(withName(c.src))
+			if c.want == "" {
+				var verr *ValidationError
+				if !errors.As(err, &verr) || verr.Code != CodeInvalidField || verr.Field != "body" {
+					t.Fatalf("got %v, want invalid_field on body", err)
+				}
+				return
+			}
+			if err != nil || ev.Data.Name != c.want {
+				t.Fatalf("got %q, %v; want %q", ev.Data.Name, err, c.want)
+			}
+		})
+	}
+}
+
+func TestDecode_MalformedUnicodeEscapeIsInvalidJSON(t *testing.T) {
+	for _, src := range []string{`{"a":"\uZZZZ"}`, `{"a":"\u12"}`, `{"a":"x\`} {
+		var verr *ValidationError
+		if _, err := Decode([]byte(src)); !errors.As(err, &verr) || verr.Code != CodeInvalidJSON {
+			t.Errorf("%s: got %v, want invalid_json", src, err)
+		}
+	}
+}
