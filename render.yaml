@@ -28,4 +28,5 @@ databases:
     plan: free
     region: oregon
     databaseName: calls
+    postgresMajorVersion: "17"  # matches local + CI (postgres:17-alpine)
     user: app
