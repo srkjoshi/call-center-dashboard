@@ -1,33 +1,14 @@
 # Design
 
-Condensed from the [full spec](docs/specs/2026-12-24-call-dashboard-design.md) and updated to match what was built. Editable diagram: [`docs/architecture.excalidraw`](docs/architecture.excalidraw).
+Condensed from the [full spec](docs/specs/2026-12-24-call-dashboard-design.md) and updated to match what was built.
 
 ## High-level design
 
 One Go binary and one Postgres database. Postgres is the durable event log, the dedup index and the projection store.
 
-```mermaid
-flowchart LR
-  V[Vendor / simulator] -->|POST /webhooks/calls| MW[Middleware<br/>request id · access log · recover · 1 MiB limit]
-  MW --> AU{Authenticate<br/>HMAC / bearer / both}
-  AU -- bad --> R401[401, not stored]
-  AU --> VA{Decode + validate}
-  VA -- malformed --> R400[400, not stored]
-  VA -- unknown type --> R200i[200 ignored]
-  VA --> GC[Group-commit batcher<br/>1 writer · ≤5 ms or ≤500 events]
-  GC -->|INSERT … ON CONFLICT DO NOTHING<br/>RETURNING event_id| PG[(Postgres<br/>events · calls · agents · runs)]
-  GC -->|202 accepted / 200 duplicate / 503| V
-  GC -->|new events| SH[Shard router<br/>fnv run_id mod 8]
-  SW[Sweeper<br/>startup + every 1 s] --> SH
-  SH --> W[Projector workers<br/>merge + upsert, FOR UPDATE, one tx]
-  W --> PG
-  W -->|in-process notify| HUB[Live hub<br/>coalesce 200 ms per run]
-  W -->|pg_notify run_id| PG
-  PG -. LISTEN run_changed .-> HUB
-  HUB -->|SSE full snapshot| UI[Dashboard]
-  UI -->|/api/runs · /api/config| API[Query API] --> PG
-  C[Client] -->|GET /api/stats| API
-```
+[![Architecture: request path (solid) and after-ack processing (dashed)](docs/architecture.svg)](docs/architecture.svg)
+
+*Click to open full size. Editable source: [`docs/architecture.excalidraw`](docs/architecture.excalidraw) (excalidraw.com → Open).*
 
 *Before the response,* the raw body is authenticated (so an unsigned malformed body is 401, not 400), decoded strictly (NUL and lone surrogates, which Postgres cannot store, are 400) and submitted to the batcher; the handler waits for that batch's commit, at most `INGEST_ACK_TIMEOUT` (2 s, under the vendor's 3 s), so a 2xx means committed. *After it,* new events are routed by `run_id` to a shard, so a run is applied serially; the worker merges in one transaction, marks the event processed, and notifies its own hub directly and other instances through `pg_notify`.
 

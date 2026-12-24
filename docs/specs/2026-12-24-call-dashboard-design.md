@@ -1,7 +1,7 @@
 # Live call center dashboard: design
 
 Status: **approved** · 2026-12-24
-Diagram: [`docs/architecture.excalidraw`](../architecture.excalidraw) (open at excalidraw.com → Open). A Mermaid copy is below so it renders on GitHub.
+Diagram: [`docs/architecture.svg`](../architecture.svg), editable source [`docs/architecture.excalidraw`](../architecture.excalidraw) (excalidraw.com → Open).
 
 ## 1. Intent
 
@@ -53,27 +53,7 @@ Why group commit and not a "faster" engine: a durable ack always costs one fsync
 
 ## 4. Architecture
 
-```mermaid
-flowchart LR
-  V[Vendor / simulator] -->|POST /webhooks/calls| MW[Middleware chain<br/>request id · logging · metrics · body limit · recover]
-  MW --> AU{Authenticator<br/>HMAC / bearer / chain}
-  AU -- bad --> R401[401]
-  AU --> VA{Decode + validate}
-  VA -- bad --> R400[400]
-  VA -- unknown type --> R200i[200 ignored]
-  VA --> GC[Group-commit batcher<br/>channel → 1 writer goroutine<br/>≤5 ms or ≤500 events]
-  GC -->|INSERT … ON CONFLICT DO NOTHING<br/>RETURNING event_id| PG[(Postgres<br/>events · calls · agents · runs)]
-  GC -->|202 new / 200 duplicate / 503 overloaded| V
-  GC -->|new events| SH[Shard router<br/>hash run_id → N channels]
-  SH --> W1[Projector worker 1]
-  SH --> WN[Projector worker N]
-  SW[Sweeper<br/>startup + every 1 s<br/>unprocessed events] --> SH
-  W1 & WN -->|merge + upsert in tx<br/>mark processed| PG
-  W1 & WN -->|run changed| HUB[Live hub<br/>coalesce per run 200 ms]
-  PG -. LISTEN/NOTIFY for multi-instance .-> HUB
-  HUB -->|SSE snapshot| UI[Dashboard browser]
-  UI -->|GET /api/stats, /api/runs, /api/runs/:id/snapshot| API[Query API] --> PG
-```
+[![Architecture](../architecture.svg)](../architecture.svg)
 
 ### Request path (synchronous, before the response)
 1. **Middleware** (decorator chain): request id, `recover` → 500, structured access log, latency histogram, `http.MaxBytesReader` (1 MiB → 413).
