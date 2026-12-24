@@ -53,7 +53,7 @@ One Go binary and one Postgres database. Postgres is the durable event log, the 
 - A negative wait (answered before queued) is counted as-is.
 - No replay window: the vendor sends no timestamp header, so a replayed old event is only neutralised by dedup.
 - Events that fail projection 5 times stay `failed`; there is no replay path.
-- The dashboard token check accepts an `Authorization` header without `Bearer `, and `?token=` stays in the URL.
+- `?token=` stays in the browser URL after the dashboard cookie is set.
 - `/metrics` is public.
 - A failed snapshot load is not retried until the next change.
 - Production is a single instance on a free tier.

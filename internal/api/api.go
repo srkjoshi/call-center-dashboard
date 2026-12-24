@@ -29,10 +29,10 @@ const (
 	// /api/stats waits up to statsWait, polling every statsPoll, for events
 	// already accepted but not yet projected, so a reader right after a 2xx
 	// sees them; past the wait it answers with the state as it is.
-	statsWait     = time.Second
-	statsPoll     = 25 * time.Millisecond
-	cookieName    = "dash_token"
-	dashboardCSP  = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+	statsWait    = time.Second
+	statsPoll    = 25 * time.Millisecond
+	cookieName   = "dash_token"
+	dashboardCSP = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
 )
 
 // Deps is everything the router serves from.
@@ -239,6 +239,16 @@ func (s *statusOnly) Header() http.Header         { return s.header }
 func (s *statusOnly) WriteHeader(code int)        { s.status = code }
 func (s *statusOnly) Write(b []byte) (int, error) { return len(b), nil }
 
+// bearerToken returns the token of an "Authorization: Bearer <token>" header
+// (scheme matched case-insensitively, RFC 7235), or "" for any other header.
+func bearerToken(h string) string {
+	scheme, token, found := strings.Cut(h, " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
 // newGuard returns middleware that requires the dashboard token, or a no-op
 // when token is empty. It accepts Authorization: Bearer, the dash_token
 // cookie, or ?token=, which also sets the cookie.
@@ -262,7 +272,7 @@ func newGuard(token string) httpx.Middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
-			bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			bearer := bearerToken(r.Header.Get("Authorization"))
 			var cookie string
 			if c, err := r.Cookie(cookieName); err == nil {
 				cookie = c.Value

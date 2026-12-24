@@ -649,6 +649,20 @@ func TestDashboardGuard(t *testing.T) {
 			t.Errorf("got %d, Set-Cookie %q", w.Code, w.Header().Get("Set-Cookie"))
 		}
 	})
+	t.Run("bearer scheme is case-insensitive", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		r.Header.Set("Authorization", "bearer s3cret")
+		if w := f.do(t, r); w.Code != http.StatusOK {
+			t.Errorf("got %d", w.Code)
+		}
+	})
+	t.Run("authorization without Bearer scheme is rejected", func(t *testing.T) {
+		for _, h := range []string{"s3cret", "Basic s3cret", "Token s3cret", "Bearer", "Bearers3cret"} {
+			r := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+			r.Header.Set("Authorization", h)
+			wantErr(t, f.do(t, r), http.StatusUnauthorized, "unauthorized", "", "invalid or missing credentials")
+		}
+	})
 	t.Run("never guarded", func(t *testing.T) {
 		for _, p := range []string{"/api/stats?run_id=r1", "/healthz", "/readyz", "/metrics"} {
 			if w := get(t, f, p); w.Code != http.StatusOK {
