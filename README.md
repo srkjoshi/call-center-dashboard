@@ -112,16 +112,16 @@ It builds and starts the stack, waits for `/readyz`, runs `simulator/sim.mjs --p
 
 Production runs on the Render free tier from [`render.yaml`](render.yaml): one Docker web service (the Go server, which also serves the embedded dashboard) and one Render Postgres database, both in region `oregon` and connected over Render's private network.
 
-- Live dashboard: `<live-dashboard-url>`
-- Webhook: `<webhook-url>`
-- Stats: `<live-dashboard-url>/api/stats?run_id=<run_id>`
+- Live dashboard: https://callcenter-7f86.onrender.com/
+- Webhook: `https://callcenter-7f86.onrender.com/webhooks/calls`
+- Stats: `https://callcenter-7f86.onrender.com/api/stats?run_id=<run_id>`
 
 `render.yaml` sets `APP_ENV=production` and `WEBHOOK_AUTH_MODE=hmac`, wires `DATABASE_URL` from the database, and health-checks `/readyz`. To deploy:
 
 1. Push this repository to GitHub, then in Render choose **New → Blueprint** and select it. Render creates the web service and the database.
 2. Render generates `WEBHOOK_SECRETS`; copy it from the web service's **Environment** page. **The shared secret is sent in the submission email and is never in this repository.**
-3. Add a cron-job.org job that requests `GET <live-dashboard-url>/healthz` every 10 minutes, so the free web service does not sleep.
-4. Check it with the simulator against the live URL for two seeds: `node simulator/sim.mjs --url <webhook-url> --secret <secret> --pack all --seed 1`, then `--seed 2`.
+3. Add a cron-job.org job that requests `GET https://callcenter-7f86.onrender.com/healthz` every 10 minutes, so the free web service does not sleep.
+4. Check it with the simulator against the live URL for two seeds: `node simulator/sim.mjs --url https://callcenter-7f86.onrender.com/webhooks/calls --secret <secret> --pack all --seed 1`, then `--seed 2`.
 
 Render's free Postgres expires after a fixed period (check Render's current free-tier terms); it covers the 10-day review window.
 
