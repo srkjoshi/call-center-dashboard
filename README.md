@@ -17,7 +17,7 @@ No account is needed: everything runs locally with Docker Compose. Ports 8080 an
 ## Setup and start
 
 ```bash
-git clone https://github.com/harnesso/call-center-dashboard.git
+git clone https://github.com/srkjoshi/call-center-dashboard.git
 cd call-center-dashboard
 cp .env.example .env
 docker compose up -d --build --wait
