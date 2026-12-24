@@ -49,7 +49,7 @@ Why group commit and not a "faster" engine: a durable ack always costs one fsync
 - **Dashboard**: one static HTML + vanilla JS page embedded with `embed`. No build step, so the README stays at ≤5 commands.
 - **Realtime**: Server-Sent Events (SSE). They are one-directional (all we need), work through proxies, and reconnect automatically.
 - **Local**: `docker compose up` (app + Postgres).
-- **Production** (decided): Render free web service + Neon free Postgres. An external pinger (cron-job.org, free) hits `/healthz` every 10 min so Render doesn't sleep. The simulator's retry window is only about 14 s, and a Render cold start is longer.
+- **Production** (decided): Render free web service + Render free Postgres, same region, private network (changed from Neon after the final review: no region matching, no pooled-URL/LISTEN pitfall, one account). An external pinger (cron-job.org, free) hits `/healthz` every 10 min so the free web service doesn't sleep.
 
 ## 4. Architecture
 

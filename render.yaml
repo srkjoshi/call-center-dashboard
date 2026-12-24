@@ -1,13 +1,13 @@
-# Render Blueprint: one free Docker web service. The database is Neon (free
-# Postgres); its URL and the webhook secret are set in the Render dashboard,
-# never committed (sync: false makes Render prompt for them).
+# Render Blueprint: one free Docker web service (the Go server, which also
+# serves the embedded dashboard) and one free Render Postgres database in the
+# same region, reached over Render's private network. DATABASE_URL is wired
+# from the database automatically; the webhook secret is entered in the Render
+# dashboard and never committed (sync: false makes Render prompt for it).
 services:
   - type: web
     name: callcenter
     runtime: docker
     plan: free
-    # Same region as the Neon database (AWS us-west-2): each projected event
-    # costs several database round trips.
     region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /readyz
@@ -17,6 +17,15 @@ services:
       - key: WEBHOOK_AUTH_MODE
         value: hmac
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: callcenter-db
+          property: connectionString
       - key: WEBHOOK_SECRETS
         sync: false
+
+databases:
+  - name: callcenter-db
+    plan: free
+    region: oregon
+    databaseName: calls
+    user: app
