@@ -471,6 +471,8 @@ func TestUnknownPathIs404JSON(t *testing.T) {
 		httptest.NewRequest(http.MethodGet, "/api/nope", nil),
 		httptest.NewRequest(http.MethodPost, "/nope", nil),
 		httptest.NewRequest(http.MethodDelete, "/api/runs/r1", nil),
+		httptest.NewRequest(http.MethodGet, "/index.html/", nil),
+		httptest.NewRequest(http.MethodGet, "/sub/", nil),
 	} {
 		t.Run(r.Method+" "+r.URL.Path, func(t *testing.T) {
 			w := f.do(t, r)
@@ -485,7 +487,11 @@ func TestUnknownPathIs404JSON(t *testing.T) {
 func TestWrongMethodIs405JSON(t *testing.T) {
 	f := newFixture(memstore.New())
 	cases := []struct{ method, target, allow, msg string }{
-		{http.MethodGet, "/webhooks/calls", "POST", "method not allowed"}, // the webhook's own 405
+		{http.MethodGet, "/webhooks/calls", "POST", "method not allowed"},
+		{http.MethodPut, "/webhooks/calls", "POST", "method not allowed"},
+		{http.MethodDelete, "/webhooks/calls", "POST", "method not allowed"},
+		{http.MethodPost, "/", "GET, HEAD", "method not allowed"},
+		{http.MethodPost, "/app.js", "GET, HEAD", "method not allowed"},
 		{http.MethodPost, "/api/stats", "GET, HEAD", "method not allowed"},
 		{http.MethodPut, "/api/runs/r1/snapshot", "GET, HEAD", "method not allowed"},
 	}
@@ -565,6 +571,25 @@ func TestRecoverApplied(t *testing.T) {
 	f.deps.Webhook = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })
 	w := f.do(t, httptest.NewRequest(http.MethodPost, "/webhooks/calls", nil))
 	wantErr(t, w, http.StatusInternalServerError, "internal", "", "")
+}
+
+// Only the dashboard's own files are guarded: with a token set, an unknown
+// GET path is still a 404, not a 401.
+func TestUnknownPathIs404WithTokenSet(t *testing.T) {
+	f := newFixture(memstore.New())
+	f.deps.DashboardToken = "s3cret"
+	wantErr(t, get(t, f, "/nope"), http.StatusNotFound, "not_found", "", "not found")
+}
+
+// A directory in the static FS is never listed.
+func TestStaticDirectoryNotListed(t *testing.T) {
+	f := newFixture(memstore.New())
+	f.deps.Static = fstest.MapFS{
+		"index.html":   {Data: []byte(indexHTML)},
+		"assets/a.css": {Data: []byte("a{}")},
+	}
+	wantErr(t, get(t, f, "/assets/"), http.StatusNotFound, "not_found", "", "not found")
+	wantErr(t, get(t, f, "/assets/a.css"), http.StatusNotFound, "not_found", "", "not found")
 }
 
 func TestDashboardGuard(t *testing.T) {

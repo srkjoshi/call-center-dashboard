@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 
@@ -32,7 +31,6 @@ const (
 	// sees them; past the wait it answers with the state as it is.
 	statsWait     = time.Second
 	statsPoll     = 25 * time.Millisecond
-	staticPattern = "GET /"
 	cookieName    = "dash_token"
 	dashboardCSP  = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
 )
@@ -61,8 +59,6 @@ func NewRouter(d Deps) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/calls", webhook)
-	// GET would otherwise fall to the static catch-all; the webhook answers it with its own 405.
-	mux.Handle("GET /webhooks/calls", webhook)
 	mux.HandleFunc("GET /api/stats", a.stats)
 	mux.Handle("GET /api/runs", guard(http.HandlerFunc(a.runs)))
 	mux.Handle("GET /api/runs/{run_id}/snapshot", guard(a.snapshot(load)))
@@ -72,7 +68,14 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeOK(w) })
 	mux.HandleFunc("GET /readyz", a.readyz)
 	mux.Handle("GET /metrics", promhttp.HandlerFor(d.Metrics.Reg, promhttp.HandlerOpts{}))
-	mux.Handle(staticPattern, guard(a.static()))
+	// The dashboard is served on exact paths only (no catch-all), so any other
+	// path is the mux's own 404, and a wrong method its own 405 with an
+	// accurate Allow header.
+	static := guard(a.static())
+	mux.Handle("GET /{$}", static)
+	for _, name := range staticFiles(d.Static) {
+		mux.Handle("GET /"+name, static)
+	}
 
 	return httpx.Chain(a.jsonFallback(mux),
 		httpx.RequestID(), httpx.AccessLog(d.Log, d.Metrics), httpx.Recover(d.Log, d.Metrics), httpx.SecurityHeaders())
@@ -177,26 +180,27 @@ func (a *api) unavailable(w http.ResponseWriter, r *http.Request, op string, err
 	httpx.WriteError(w, http.StatusServiceUnavailable, "unavailable", "", "temporarily unavailable, retry")
 }
 
-// static serves the dashboard files with a strict CSP; a missing file is a JSON 404.
+// static serves the dashboard files with a strict CSP. It is only mounted on
+// "/" and on the static FS's top-level files, so it never lists a directory.
 func (a *api) static() http.Handler {
 	files := http.FileServerFS(a.d.Static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !a.staticExists(r.URL.Path) {
-			notFound(w)
-			return
-		}
 		w.Header().Set("Content-Security-Policy", dashboardCSP)
 		files.ServeHTTP(w, r)
 	})
 }
 
-func (a *api) staticExists(urlPath string) bool {
-	name := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
-	if name == "" {
-		name = "."
+// staticFiles lists the top-level regular files to serve, except index.html,
+// which is served at "/" (the file server redirects /index.html there).
+func staticFiles(fsys fs.FS) []string {
+	entries, _ := fs.ReadDir(fsys, ".")
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && e.Name() != "index.html" {
+			names = append(names, e.Name())
+		}
 	}
-	_, err := fs.Stat(a.d.Static, name)
-	return err == nil
+	return names
 }
 
 func notFound(w http.ResponseWriter) {
@@ -216,21 +220,13 @@ func (a *api) jsonFallback(mux *http.ServeMux) http.Handler {
 		// The mux's handler only sets headers (Allow on a 405) and a status.
 		rec := &statusOnly{header: w.Header()}
 		h.ServeHTTP(rec, r)
-		if rec.status != http.StatusMethodNotAllowed || a.onlyStaticMatches(mux, r) {
+		if rec.status != http.StatusMethodNotAllowed {
 			w.Header().Del("Allow")
 			notFound(w)
 			return
 		}
 		httpx.WriteError(w, http.StatusMethodNotAllowed, "method_not_allowed", "", "method not allowed")
 	})
-}
-
-// onlyStaticMatches reports whether the mux's 405 comes only from the GET
-// static catch-all for a file that doesn't exist: that path is unknown, a 404.
-func (a *api) onlyStaticMatches(mux *http.ServeMux, r *http.Request) bool {
-	probe := &http.Request{Method: http.MethodGet, URL: r.URL, Host: r.Host, Header: http.Header{}}
-	_, p := mux.Handler(probe)
-	return p == staticPattern && !a.staticExists(r.URL.Path)
 }
 
 // statusOnly records a status and discards the body.
