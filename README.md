@@ -127,4 +127,4 @@ Render's free Postgres expires after a fixed period (check Render's current free
 
 ## Time spent
 
-Time spent: TODO(author) — fill in the honest total before submitting.
+**Time spent:** 3 hours of my active time over ~8 hours elapsed. I went well over the 2-hour time-box, deliberately aiming at the SDE4 bar (hidden checks, load test, deployment hardening).

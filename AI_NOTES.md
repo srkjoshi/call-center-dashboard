@@ -12,7 +12,19 @@ Full sessions are in [`transcripts/`](transcripts/).
 1. **The plan's merge rule broke order-independence.** It said `from`/`queue` and the ringing agent are "set only if empty", so with two queued or ringing events the result depended on arrival order. The property test (random permutations must give identical rows) caught it, and the rule became "follow the earliest event".
 2. **Strings that JSON accepts but Postgres rejects.** A reviewer found that a `\u0000` or lone surrogate would fail its whole group-commit batch on every retry, taking the other events' acks with it. The decoder now rejects them with 400.
 3. **I replaced testcontainers.** The plan used testcontainers for the Postgres integration tests; I chose the compose Postgres reached through `TEST_DATABASE_URL`. CI and local runs use the same database the README starts, with one dependency fewer.
+4. **I asked for a separate scale simulator.** It leaves the vendor's simulator untouched (`loadtest/scale.mjs`). It exposed a real bottleneck (135 s to catch up after a 2,000-run burst) that two fix rounds brought to 15–17 s.
+5. **I questioned an odd route.** I asked why `GET /webhooks/calls` existed and had the static catch-all replaced with exact paths, which also fixed an inaccurate `Allow` header and unknown paths returning 401.
+6. **I simplified the deployment.** I moved it from Render + Neon to a Render web service + Render Postgres (one blueprint, same private network), with the webhook secret kept out of the repo.
 
 ## Part I wrote or rewrote myself
 
-TODO(author) — describe the part you wrote or rewrote yourself.
+I did not hand-write the production code; AI agents implemented every task test-first, and separate AI reviewers checked each one.
+
+My part was the design and the decisions:
+
+- I set the SDE4 brief and the contract-first / TDD constraints.
+- I challenged the store choice before accepting Postgres + group commit.
+- I replaced testcontainers with the compose Postgres.
+- I asked for the separate scale load test.
+- I had the router's catch-all replaced with exact static routes.
+- I chose a Render web service + Render Postgres for deployment.
